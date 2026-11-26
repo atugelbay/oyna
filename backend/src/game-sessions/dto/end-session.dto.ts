@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsArray, ValidateNested, IsUUID, IsInt, Min } from 'class-validator';
+import { IsArray, ValidateNested, IsUUID, IsInt, Min, IsOptional, IsString, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class PlayerScoreDto {
@@ -14,6 +14,11 @@ export class PlayerScoreDto {
 }
 
 export class EndSessionDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(350)
+  operatorStopReason?: string;
+
   @ApiProperty({
     description: 'Результаты игроков',
     type: [PlayerScoreDto],

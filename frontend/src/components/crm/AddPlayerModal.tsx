@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useEffect, FormEvent } from "react";
-import { createPortal } from "react-dom";
-import { Input, Button, PhoneInput } from "@/components/ui";
+import { CrmDrawer } from "@/components/crm/CrmDrawer";
+import { Plus } from "lucide-react";
 import { readApiUserError } from "@/lib/api-error-message";
 import { authService } from "@/services/auth.service";
 import { playersService } from "@/services/players.service";
@@ -19,7 +19,8 @@ interface AddPlayerModalProps {
   isOpen: boolean;
   onClose: () => void;
   /** После успешной регистрации */
-  onAdded?: (playerId: string) => void;
+  onAdded?: (playerId: string, nickname: string) => void;
+  onExisting?: (playerId: string) => void;
   /** Режим редактирования */
   editPlayer?: EditPlayerPayload | null;
   onUpdated?: () => void;
@@ -32,20 +33,14 @@ function toDateInputValue(iso: string | null | undefined): string {
   return d.toISOString().slice(0, 10);
 }
 
-function subscriberDigitsFromPhone(phone: string): string {
-  const d = String(phone || "").replace(/\D/g, "");
-  if (d.length >= 11 && d.startsWith("7")) return d.slice(1, 11);
-  return d.slice(-10);
-}
-
 export function AddPlayerModal({
   isOpen,
   onClose,
   onAdded,
+  onExisting,
   editPlayer,
   onUpdated,
 }: AddPlayerModalProps) {
-  const [mounted, setMounted] = useState(false);
   const [phone, setPhone] = useState("");
   const [nickname, setNickname] = useState("");
   const [name, setName] = useState("");
@@ -56,16 +51,12 @@ export function AddPlayerModal({
   const isEdit = !!editPlayer;
 
   useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  useEffect(() => {
     if (!isOpen) return;
     setError(null);
     setSubmitting(false);
 
     if (editPlayer) {
-      setPhone(subscriberDigitsFromPhone(editPlayer.phone));
+      setPhone(editPlayer.phone);
       setNickname(editPlayer.nickname);
       setName(editPlayer.name);
       setBirthday(toDateInputValue(editPlayer.birthDate ?? undefined));
@@ -79,6 +70,7 @@ export function AddPlayerModal({
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
 
     const trimmedNickname = String(nickname || "").trim();
@@ -100,7 +92,7 @@ export function AddPlayerModal({
         .update(editPlayer.id, {
           nickname: trimmedNickname,
           name: trimmedName,
-          birthDate,
+          birthDate: birthDate !== toDateInputValue(editPlayer.birthDate) ? birthDate : undefined,
         })
         .then(() => {
           onUpdated?.();
@@ -122,114 +114,55 @@ export function AddPlayerModal({
     setSubmitting(true);
     authService
       .register({
-        phone: phoneDigits,
+        phone: phoneDigits.length === 10 || /^(7|8)\d{10}$/.test(phoneDigits) ? `+7${phoneDigits.slice(-10)}` : phone.trim().startsWith("+") ? `+${phoneDigits}` : phoneDigits,
         nickname: trimmedNickname,
         name: trimmedName,
         birthDate,
       })
       .then((data: { user?: { id?: string } }) => {
         const id = data?.user?.id;
-        if (id) onAdded?.(id);
+        if (id) onAdded?.(id, trimmedNickname);
         onClose();
         setPhone("");
         setNickname("");
         setName("");
         setBirthday("");
       })
-      .catch((err: unknown) => {
-        setError(readApiUserError(err, "Ошибка добавления игрока"));
+      .catch(async (err: unknown) => {
+        const message = readApiUserError(err, "Ошибка добавления игрока");
+        if (onExisting && message === "Этот номер телефона уже зарегистрирован") {
+          const match = await playersService.list({ q: phoneDigits.slice(-10), limit: 2 }).catch(() => null);
+          if (match?.data?.length === 1) {
+            onExisting(match.data[0].id);
+            onClose();
+            return;
+          }
+        }
+        setError(message);
       })
       .finally(() => {
         setSubmitting(false);
       });
   }
 
-  if (!isOpen || !mounted) return null;
+  if (!isOpen) return null;
 
-  return createPortal(
-    <div className="fixed inset-0 z-[200] h-[100dvh] w-full max-w-[100vw]">
-      <button
-        type="button"
-        className="absolute inset-0 h-full min-h-[100dvh] w-full border-0 bg-black/25 p-0 backdrop-blur-xl"
-        onClick={onClose}
-        aria-label="Закрыть"
-      />
-      <div
-        className="absolute bottom-0 left-1/2 top-0 z-10 flex w-full max-w-xl -translate-x-1/2 flex-col bg-[#141C26] shadow-none"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-player-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
-          style={{ paddingTop: "max(1.5rem, calc(env(safe-area-inset-top, 0px) + 0.75rem))" }}
-        >
-          <div className="my-auto mx-auto flex w-full max-w-md flex-col gap-6 px-6 pb-10 pt-4">
-            <div className="flex shrink-0 items-center gap-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-surface-border text-white transition-colors hover:bg-white/5"
-                aria-label="Назад"
-              >
-                <BackIcon />
-              </button>
-              <h2 id="add-player-title" className="text-lg font-semibold text-white">
-                {isEdit ? "Редактирование игрока" : "Добавление игрока"}
-              </h2>
-            </div>
-            <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-              <PhoneInput
-                label="Номер телефона"
-                value={phone}
-                onChange={setPhone}
-                disabled={isEdit}
-                className={isEdit ? "opacity-70" : undefined}
-              />
-              <Input
-                label="Никнейм"
-                type="text"
-                value={nickname}
-                onChange={(e) => setNickname(e.target.value)}
-              />
-              <Input
-                label="ФИО"
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-              <Input
-                label="Дата рождения"
-                type="date"
-                value={birthday}
-                onChange={(e) => setBirthday(e.target.value)}
-              />
-              {error ? <p className="text-danger text-sm">{error}</p> : null}
-              <Button type="submit" className="mt-2 inline-flex w-fit items-center justify-center gap-2">
-                <CheckIcon />
-                {submitting ? (isEdit ? "Сохранение..." : "Добавление...") : isEdit ? "Сохранить" : "Добавить"}
-              </Button>
-            </form>
-          </div>
-        </div>
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
-function BackIcon() {
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M19 12H5M12 19l-7-7 7-7" />
-    </svg>
-  );
-}
-function CheckIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-      <polyline points="20 6 9 17 4 12" />
-    </svg>
+    <CrmDrawer title={isEdit ? "Редактирование игрока" : "Новый игрок"} onClose={onClose} footer={
+      <button type="submit" form="crm-add-player" className="crm-cash-cta inline-flex items-center justify-center gap-2" disabled={submitting}>
+        {!isEdit && <Plus size={18} />}{submitting ? "Сохраняем…" : isEdit ? "Сохранить" : "Создать игрока"}
+      </button>
+    }>
+      <form id="crm-add-player" className="crm-drawer-stack" onSubmit={handleSubmit}>
+        <section>
+          <h3 className="crm-field-heading">Данные игрока</h3>
+          <label className="crm-form-field"><span>Номер телефона</span><input type="tel" required disabled={isEdit} value={phone} onChange={(e) => setPhone(e.target.value)} /><small>Номер — логин игрока в приложении.{onExisting && " Если номер уже есть в базе, откроется его карточка."}</small></label>
+          <label className="crm-form-field"><span>Никнейм</span><input required minLength={2} value={nickname} onChange={(e) => setNickname(e.target.value)} /><small>Виден в рейтинге и на экранах комнат</small></label>
+          <label className="crm-form-field"><span>ФИО</span><input required value={name} onChange={(e) => setName(e.target.value)} /></label>
+          <label className="crm-form-field"><span>Дата рождения</span><input type="date" value={birthday} onChange={(e) => setBirthday(e.target.value)} /><small>Для поздравлений и статуса. Можно пропустить</small></label>
+          {error && <p className="text-danger" role="alert">{error}</p>}
+        </section>
+      </form>
+    </CrmDrawer>
   );
 }

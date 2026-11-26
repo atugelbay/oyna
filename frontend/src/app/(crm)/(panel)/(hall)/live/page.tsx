@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useCrmVenue } from "@/lib/venue-context";
+import { HallHeader } from "@/components/crm/HallHeader";
 import { RoomControlList } from "@/components/crm/RoomControlList";
 
 export default function LivePage() {
-  const { selectedVenueId } = useCrmVenue();
+  const { selectedVenueId, loading } = useCrmVenue();
   const [launchRoomId, setLaunchRoomId] = useState<string | null>(null);
 
   // Переход с главной: /live?launch=<roomId> сразу открывает запуск комнаты
@@ -24,9 +25,13 @@ export default function LivePage() {
   }, []);
 
   return (
-    <div className="space-y-3 text-text-primary">
-      <h1 className="text-2xl font-bold">Сейчас в зале</h1>
-      <RoomControlList venueId={selectedVenueId} launchRoomId={launchRoomId} onLaunchHandled={onLaunchHandled} />
-    </div>
+    <>
+      <HallHeader subtitle="Обновление каждые 3 с" />
+      <div className="crm-hall-content">
+        {selectedVenueId ? (
+          <RoomControlList key={selectedVenueId} venueId={selectedVenueId} launchRoomId={launchRoomId} onLaunchHandled={onLaunchHandled} />
+        ) : <p className="text-text-secondary">{loading ? "Загрузка комнат…" : "Выберите игровую точку"}</p>}
+      </div>
+    </>
   );
 }

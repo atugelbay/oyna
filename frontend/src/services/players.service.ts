@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import type { Segment, VisitStatus } from "@/app/(crm)/(panel)/players/types";
 
 export const playersService = {
   async list(params?: {
@@ -6,6 +7,9 @@ export const playersService = {
     page?: number;
     limit?: number;
     filter?: "newToday" | "birthdayToday";
+    segment?: Segment;
+    status?: VisitStatus;
+    balances?: boolean;
   }) {
     const { data } = await api.get("/users/search", { params });
     return data;

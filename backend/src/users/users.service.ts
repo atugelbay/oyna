@@ -4,7 +4,7 @@ import {
   BadRequestException,
   ForbiddenException,
 } from '@nestjs/common';
-import { Prisma, Role } from '@prisma/client';
+import { LoyaltyStatus, MinuteKind, Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { almatyDate, almatyParts } from '../domain/rules';
 import { maskPhone } from '../common/utils/phone.util';
@@ -40,112 +40,76 @@ export class UsersService {
     return this.formatUser(user, status, showPhone);
   }
 
-  async search(query: string, page = 1, limit = 20, filter?: string, showPhone = true) {
+  async search(query: string, page = 1, limit = 20, filter?: string, showPhone = true,
+    options?: { segment?: LoyaltyStatus; status?: VisitStatus; balances?: boolean },
+  ) {
+    page = Number.isInteger(page) && page > 0 ? page : 1;
+    limit = Number.isInteger(limit) && limit > 0 ? limit : 20;
     const skip = (page - 1) * limit;
     const { year, month, day } = almatyParts(new Date());
     const todayStart = almatyDate(year, month, day);
-    const qTrim = (query || '').trim();
+    const q = (query || '').trim();
+    const where: Prisma.UserWhereInput = {
+      role: Role.USER,
+      isActive: true,
+      ...(options?.segment ? { loyaltyStatus: options.segment } : {}),
+      ...(q ? { OR: [
+        { phone: { contains: q } },
+        { nickname: { contains: q, mode: 'insensitive' } },
+        { name: { contains: q, mode: 'insensitive' } },
+      ] } : {}),
+      ...(filter === 'newToday' ? { createdAt: { gte: todayStart } } : {}),
+    };
 
     if (filter === 'birthdayToday') {
-      const searchSql = qTrim
-        ? Prisma.sql`AND (
-            u.phone LIKE ${`%${qTrim}%`}
-            OR LOWER(u.nickname) LIKE LOWER(${`%${qTrim}%`})
-            OR LOWER(u.name) LIKE LOWER(${`%${qTrim}%`})
-          )`
-        : Prisma.empty;
-
-      const idRows = await this.prisma.$queryRaw<{ id: string }[]>`
-        SELECT u.id FROM "users" u
-        WHERE u.role = ${Role.USER}::"Role"
-        AND u."isActive" = true
-        AND u."birthDate" IS NOT NULL
-        AND EXTRACT(MONTH FROM u."birthDate") = ${month}
-        AND EXTRACT(DAY FROM u."birthDate") = ${day}
-        ${searchSql}
-        ORDER BY u."createdAt" DESC
-        LIMIT ${limit} OFFSET ${skip}
+      const birthdays = await this.prisma.$queryRaw<{ id: string }[]>`
+        SELECT id FROM users WHERE role = 'USER' AND "isActive" = true
+          AND EXTRACT(MONTH FROM "birthDate") = ${month}
+          AND EXTRACT(DAY FROM "birthDate") = ${day}
       `;
-
-      const countRows = await this.prisma.$queryRaw<[{ c: bigint }]>`
-        SELECT COUNT(*)::bigint AS c FROM "users" u
-        WHERE u.role = ${Role.USER}::"Role"
-        AND u."isActive" = true
-        AND u."birthDate" IS NOT NULL
-        AND EXTRACT(MONTH FROM u."birthDate") = ${month}
-        AND EXTRACT(DAY FROM u."birthDate") = ${day}
-        ${searchSql}
-      `;
-
-      const total = Number(countRows[0]?.c ?? 0);
-      const ids = idRows.map((r) => r.id);
-      if (ids.length === 0) {
-        return {
-          data: [],
-          meta: {
-            total,
-            page,
-            limit,
-            pages: total > 0 ? Math.ceil(total / limit) : 0,
-          },
-        };
-      }
-
-      const users = await this.prisma.user.findMany({
-        where: { id: { in: ids }, role: Role.USER, isActive: true },
-        include: { balance: true, sessions: true },
-      });
-      const order = new Map(ids.map((id, i) => [id, i]));
-      users.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-
-      const statuses = await this.visitStatuses(users);
-      return {
-        data: users.map((u, i) => this.formatUser(u, statuses[i], showPhone)),
-        meta: {
-          total,
-          page,
-          limit,
-          pages: Math.ceil(total / limit) || (total ? 1 : 0),
-        },
-      };
+      where.id = { in: birthdays.map(({ id }) => id) };
     }
 
-    const conditions: Prisma.UserWhereInput[] = [
-      { role: Role.USER },
-      { isActive: true },
-    ];
-    if (qTrim) {
-      conditions.push({
-        OR: [
-          { phone: { contains: qTrim } },
-          { nickname: { contains: qTrim, mode: 'insensitive' } },
-          { name: { contains: qTrim, mode: 'insensitive' } },
-        ],
-      });
+    if (options?.status) {
+      const candidates = await this.prisma.user.findMany({ where, select: { id: true, createdAt: true } });
+      const statuses = await this.visitStatuses(candidates);
+      where.id = { in: candidates.filter((_, index) => statuses[index] === options.status).map(({ id }) => id) };
     }
-    if (filter === 'newToday') {
-      conditions.push({ createdAt: { gte: todayStart } });
-    }
-
-    const where: Prisma.UserWhereInput =
-      conditions.length === 1 ? conditions[0]! : { AND: conditions };
 
     const [users, total] = await Promise.all([
       this.prisma.user.findMany({
         where,
-        include: { balance: true, sessions: true },
+        include: { balance: true, sessions: { select: { id: true } } },
         skip,
         take: limit,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       }),
       this.prisma.user.count({ where }),
     ]);
-
     const statuses = await this.visitStatuses(users);
-    return {
-      data: users.map((u, i) => this.formatUser(u, statuses[i], showPhone)),
-      meta: { total, page, limit, pages: Math.ceil(total / limit) || (total ? 1 : 0) },
-    };
+    const data = users.map((user, index) => this.formatUser(user, statuses[index], showPhone));
+    if (!options?.balances || !data.length) return { data, meta: { total, page, limit, pages: Math.ceil(total / limit) } };
+
+    const grants = await this.prisma.minuteGrant.groupBy({
+      by: ['userId', 'kind'],
+      where: { userId: { in: users.map(({ id }) => id) }, remainingSeconds: { gt: 0 } },
+      _sum: { remainingSeconds: true },
+      _min: { expiresAt: true },
+    });
+    const dataWithBalances = data.map((user) => {
+      const entries = grants.filter((grant) => grant.userId === user.id);
+      const paid = entries.find((grant) => grant.kind === MinuteKind.PAID);
+      const bonus = entries.filter((grant) => grant.kind !== MinuteKind.PAID && grant.kind !== MinuteKind.LEGACY_UNKNOWN);
+      const legacy = entries.find((grant) => grant.kind === MinuteKind.LEGACY_UNKNOWN);
+      return {
+        ...user,
+        paidMinutes: Math.floor((paid?._sum.remainingSeconds ?? 0) / 60),
+        paidExpiresAt: paid?._min.expiresAt,
+        bonusMinutes: Math.floor(bonus.reduce((sum, grant) => sum + (grant._sum.remainingSeconds ?? 0), 0) / 60),
+        legacyMinutes: entries.length > 0 ? Math.floor((legacy?._sum.remainingSeconds ?? 0) / 60) : user.balanceMinutes,
+      };
+    });
+    return { data: dataWithBalances, meta: { total, page, limit, pages: Math.ceil(total / limit) } };
   }
 
   async update(id: string, dto: UpdateUserDto, actor?: { id: string; role: Role }) {

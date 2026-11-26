@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { SESSION_OUTCOME_LABEL } from './session-outcome';
 import type { Response } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -59,8 +59,11 @@ export class OpsController {
     @CurrentUser('role') actorRole: Role,
     @Query('venueId') venueId: string | undefined,
     @Res() res: Response,
+    @Query('roomId') roomId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
   ) {
-    const journal = await this.ops.sessionsJournal({ venueId, page: 1, take: 2000, actorRole });
+    const journal = await this.ops.sessionsJournal({ venueId, roomId, from, to, page: 1, take: 2000, actorRole });
     const html = excelTable(
       ['Начало', 'Конец', 'Комната', 'Режим', 'Игроки, мин', 'Оплаченные мин', 'Бонусные мин', 'Статус', 'Причина'],
       journal.data.map((row) => [
@@ -84,6 +87,15 @@ export class OpsController {
   @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
   createBooking(@Body() body: any, @CurrentUser('id') actorId: string) {
     return this.ops.createBooking({ ...body, actorId });
+  }
+
+  @Patch('bookings/:id/schedule')
+  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
+  updateBookingSchedule(
+    @Param('id') id: string,
+    @Body() body: { roomId?: string; startsAt: string; endsAt?: string; comment?: string },
+  ) {
+    return this.ops.updateBookingSchedule(id, body);
   }
 
   @Get('bookings')

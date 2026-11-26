@@ -27,12 +27,13 @@ export function sessionOutcome(row: {
   endTime: Date | null;
   deductedSeconds: number;
   compensatedAt: Date | null;
+  endReason?: string | null;
 }): SessionOutcome {
   if (row.compensatedAt) return 'COMPENSATED';
   if (row.status === 'PENDING') return 'PENDING';
   if (row.status === 'ACTIVE') return 'ACTIVE';
   if (row.status === 'CANCELLED') return 'CANCELLED';
-  if (row.status === 'ERROR') return 'INTERRUPTED';
+  if (row.status === 'ERROR' || row.endReason) return 'INTERRUPTED';
   if (row.startTime && row.endTime && row.deductedSeconds > 0) {
     const played = (row.endTime.getTime() - row.startTime.getTime()) / 1000;
     if (played < row.deductedSeconds - EARLY_STOP_GRACE_SECONDS) return 'INTERRUPTED';

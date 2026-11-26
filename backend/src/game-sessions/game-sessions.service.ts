@@ -305,7 +305,7 @@ export class GameSessionsService {
         deductedSeconds: MIN_BALANCE_SECONDS,
         paidSecondsDebited: paid,
         bonusSecondsDebited: bonus,
-        countsForRating: manual === 0 && !session.isTournament,
+        countsForRating: manual === 0 && !session.isTournament && !session.endReason,
       },
     });
 
@@ -402,10 +402,12 @@ export class GameSessionsService {
     // CRM «Стоп»/«Завершить» шлёт нули (или пустой results у гостей).
     // Раньше ждали только session_finished → при Room API уже idle (409)
     // комната в CRM зависала. Теперь сразу COMPLETED + best-effort stop;
-    // реальные очки допишет session_finished, если придёт позже.
+    // После штатного завершения реальные очки допишет session_finished, если придёт позже.
     const operatorStopIntent =
       dto.results.length === 0 ||
       dto.results.every((r) => r.score === 0);
+
+    const explicitStop = operatorStopIntent ? dto.operatorStopReason?.trim() : undefined;
 
     if (session.status === SessionStatus.COMPLETED) {
       const existing = await this.prisma.score.findMany({
@@ -415,6 +417,7 @@ export class GameSessionsService {
       // Поздние очки с моноблока после операторского finalize без Score.
       if (
         existing.length === 0 &&
+        !session.endReason &&
         dto.results.length > 0 &&
         !operatorStopIntent
       ) {
@@ -485,6 +488,7 @@ export class GameSessionsService {
         data: {
           status: SessionStatus.COMPLETED,
           endTime: new Date(),
+          ...(explicitStop ? { endReason: explicitStop, countsForRating: false } : {}),
           // Если уже списали на session_started — не затираем сумму списания длительностью.
           ...(alreadyDebited ? {} : { deductedSeconds: dto.durationSeconds }),
         },

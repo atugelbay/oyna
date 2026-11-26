@@ -232,6 +232,7 @@ model Room {
   sessions      GameSession[]
   scores        Score[]
   agentCommands RoomAgentCommand[]
+  bookings      Booking[]
 
   @@index([lobbyJoinToken])
   @@map("rooms")
@@ -918,7 +919,9 @@ model Booking {
   id            String        @id @default(uuid())
   venueId       String
   type          BookingType
+  roomId        String?
   startsAt      DateTime
+  endsAt        DateTime?
   contactName   String
   contactPhone  String
   packageName   String
@@ -938,8 +941,10 @@ model Booking {
   updatedAt     DateTime      @updatedAt
 
   participants BookingParticipant[]
+  room         Room? @relation(fields: [roomId], references: [id], onDelete: SetNull)
 
   @@index([venueId, startsAt])
+  @@index([roomId, startsAt])
   @@index([status])
   @@map("bookings")
 }

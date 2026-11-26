@@ -15,10 +15,10 @@ import {
   ApiQuery,
   ApiResponse,
 } from '@nestjs/swagger';
-import { Role } from '@prisma/client';
+import { LoyaltyStatus, Role } from '@prisma/client';
 import { UsersService } from './users.service';
 import { UpdateUserDto } from './dto/update-user.dto';
-import { VisitRulesDto } from './visit-status';
+import { VisitRulesDto, type VisitStatus } from './visit-status';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards';
 import { Roles, CurrentUser } from '../common/decorators';
@@ -75,6 +75,9 @@ export class UsersController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('filter') filter?: string,
+    @Query('segment') segment?: LoyaltyStatus,
+    @Query('status') status?: VisitStatus,
+    @Query('balances') balances?: string,
   ) {
     const allowed = filter === 'newToday' || filter === 'birthdayToday' ? filter : undefined;
     return this.usersService.search(
@@ -83,6 +86,7 @@ export class UsersController {
       limit ? parseInt(limit, 10) : 20,
       allowed,
       role === Role.ADMIN,
+      { segment: segment && Object.values(LoyaltyStatus).includes(segment) ? segment : undefined, status, balances: balances === 'true' },
     );
   }
 

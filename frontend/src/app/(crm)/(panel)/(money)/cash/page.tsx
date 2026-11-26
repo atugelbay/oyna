@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import Drawer from "@mui/material/Drawer";
+import { CrmDrawer } from "@/components/crm/CrmDrawer";
 import { Check, Plus, Search, X } from "lucide-react";
 import api from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -972,7 +972,7 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
         </>
       )}
 
-      <CashDrawer open={movementOpen && ownShift} title="Внести / изъять" onClose={() => setMovementOpen(false)}>
+      <CrmDrawer open={movementOpen && ownShift} title="Внести / изъять" onClose={() => setMovementOpen(false)}>
         <div className="space-y-3">
             <div className="flex flex-wrap gap-2">
               {(
@@ -1017,8 +1017,8 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
 
         {error && <p role="alert" className="mt-3 text-sm text-danger">{error}</p>}
         {ok && <p role="status" className="mt-3 text-sm text-success">{ok}</p>}
-      </CashDrawer>
-      <CashDrawer open={paymentOpen && !confirmOpen && ownShift} title="Оплата" onClose={() => setPaymentOpen(false)}
+      </CrmDrawer>
+      <CrmDrawer open={paymentOpen && !confirmOpen && ownShift} title="Оплата" onClose={() => setPaymentOpen(false)}
         footer={<button type="button" disabled={busy} className="crm-cash-cta" onClick={askConfirm}>{isBarter ? "Оформить бартер" : `Провести ${formatTenge(total)}`}</button>}>
         <div className="crm-payment-summary">
           <p className="text-xs font-medium text-text-secondary">К оплате</p>
@@ -1068,7 +1068,7 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
               )}
           {error && <p role="alert" className="mt-3 text-sm text-danger">{error}</p>}
         </div>
-      </CashDrawer>
+      </CrmDrawer>
 
       {confirmOpen ? (
         <Modal onClose={() => setConfirmOpen(false)} title="Подтвердите оплату">
@@ -1148,16 +1148,6 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
         </Modal>
       ) : null}
     </div>
-  );
-}
-
-function CashDrawer({ open, title, onClose, children, footer }: { open: boolean; title: string; onClose: () => void; children: React.ReactNode; footer?: React.ReactNode }) {
-  return (
-    <Drawer anchor="right" open={open} onClose={onClose} slotProps={{ paper: { className: "crm-payment-drawer", role: "dialog", "aria-label": title }, backdrop: { sx: { backgroundColor: "rgba(0,0,0,.62)" } } }}>
-      <header><button type="button" onClick={onClose} aria-label="Закрыть"><X size={21} /></button><h2>{title}</h2></header>
-      <div className="crm-payment-drawer-body">{children}</div>
-      {footer && <footer>{footer}</footer>}
-    </Drawer>
   );
 }
 

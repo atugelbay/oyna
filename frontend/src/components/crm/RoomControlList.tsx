@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import { CirclePlus, CircleStop, Pause, Play, Square, WifiOff } from "lucide-react";
+import { Check, Play, Square } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { CrmDrawer } from "@/components/crm/CrmDrawer";
 import { statsService } from "@/services/stats.service";
 import { gameSessionsService } from "@/services/game-sessions.service";
 import { LaunchRoomModal } from "@/components/crm/LaunchRoomModal";
@@ -111,17 +113,11 @@ function isAxiosNotFound(e: unknown): boolean {
   return axios.isAxiosError(e) && e.response?.status === 404;
 }
 
-const dashboardRowFill = "rounded-xl bg-[#141C26] px-4 py-3.5";
+type LiveRoom = { offline: boolean; mode: string | null; lastHeartbeatAt: string | null; isTournament: boolean };
 
-function formatWaitingPlayersLine(nicknames: string[]): string {
-  const list = nicknames.map((n) => String(n).trim()).filter(Boolean);
-  if (list.length === 0) return "—";
-  const shown = list.slice(0, 2);
-  const rest = list.length - shown.length;
-  const head = shown.join(", ");
-  if (rest > 0) return `${head}, ещё +${rest}`;
-  return head;
-}
+const stopReasons = ["Игроки попросили", "Сбой комнаты", "Нарушение правил", "Другое"] as const;
+
+
 
 /** Оставшиеся секунды уровня; при паузе фиксируется на момент pausedAt */
 function getSessionRemainingSeconds(
@@ -150,13 +146,20 @@ function formatSessionCountdown(
 
 function RoomStatusRow({
   room: roomProp,
+  live,
   onLaunch,
   onSessionsChange,
 }: {
   room: DashboardRoom;
+  live?: LiveRoom;
   onLaunch?: (room: { id: string; name: string }) => void;
-  onSessionsChange?: () => void;
+  onSessionsChange?: () => void | Promise<void>;
 }) {
+  const router = useRouter();
+  const [drawer, setDrawer] = useState<"stop" | "offline" | null>(null);
+  const [stopReason, setStopReason] = useState<(typeof stopReasons)[number]>("Игроки попросили");
+  const [comment, setComment] = useState("");
+  const [error, setError] = useState("");
   const [sessionPatch, setSessionPatch] = useState<Partial<DashboardRoom> | null>(null);
   const [hydratingSession, setHydratingSession] = useState(false);
 
@@ -328,7 +331,7 @@ function RoomStatusRow({
 
   /** Завершить активную сессию: списание за фактическое время (как «Завершить» по таймеру, так и «Стоп» вручную).
    * Гости без userId: пустой results → backend шлёт Room API /session/stop. */
-  const handleFinalizeSession = async () => {
+  const handleFinalizeSession = async (reason?: string, compensate = false) => {
     if (!sessionId || busy) return;
     if (!canCountdown || room.levelDurationSeconds == null || remainingSeconds == null) return;
 
@@ -341,10 +344,14 @@ function RoomStatusRow({
     try {
       await gameSessionsService.end(sessionId, {
         durationSeconds: usedSeconds,
+        ...(reason ? { operatorStopReason: reason } : {}),
         results: playerUserIdsForEnd.map((userId) => ({ userId, score: 0 })),
       });
+      setDrawer(null);
       onSessionsChange?.();
+      if (compensate) router.push(`/sessions-log?compensate=${encodeURIComponent(sessionId)}`);
     } catch (e) {
+      setError(readApiUserError(e, "Не удалось остановить игру"));
       console.error(e);
       if (isAxiosNotFound(e)) {
         setSessionPatch(null);
@@ -399,133 +406,109 @@ function RoomStatusRow({
     }
   };
 
-  const hallAwaitsHud = isWaiting && !room.useDevCommands;
-  const waitingLabel = busy ? "Запуск…" : hallAwaitsHud ? "Ждём HUD" : "Начать";
+  const offline = live?.offline && !room.useDevCommands;
+  const offlineMinutes = live?.lastHeartbeatAt ? Math.max(1, Math.floor((Date.now() - Date.parse(live.lastHeartbeatAt)) / 60000)) : null;
+  const offlineText = offlineMinutes === null ? "Моноблок не отвечает" : `Моноблок не отвечает · ${offlineMinutes} мин`;
+  const status = offline ? "Нет связи" : live?.isTournament && isWaiting ? "Турнир · ждёт старта" : live?.isTournament && isOccupied ? "Турнир · идёт матч" : isFree ? "Свободна" : isWaiting ? "Ожидает" : room.pausedAt ? "Пауза" : "Идёт игра";
+  const color = offline ? "red" : isFree || (isWaiting && live?.isTournament) ? "cyan" : isWaiting || room.pausedAt ? "amber" : "green";
+  const mode = live?.mode || (isWaiting ? "Игроки в лобби" : "Активный сеанс");
+  const stopBlocked = busy || !sessionId || remainingSeconds === null;
+  const commentRequired = stopReason === "Сбой комнаты" || stopReason === "Другое";
+  const showStop = () => {
+    setStopReason(offline ? "Сбой комнаты" : "Игроки попросили");
+    setComment("");
+    setError("");
+    setDrawer("stop");
+  };
+  const stop = (compensate = false) => {
+    const reason = [stopReason, comment.trim()].filter(Boolean).join(" · ");
+    void handleFinalizeSession(reason, compensate);
+  };
 
-  const occupiedShowComplete = Boolean(isOccupied && sessionId && canCountdown && timeIsUp);
-  const occupiedPaused = Boolean(isOccupied && sessionId && room.pausedAt && !timeIsUp);
-  const occupiedRunning = Boolean(isOccupied && sessionId && !room.pausedAt && canCountdown && !timeIsUp);
-
-  const sessionEndBlocked =
-    busy ||
-    !sessionId ||
-    (hydratingSession && !canCountdown) ||
-    !canCountdown ||
-    remainingSeconds === null;
-
-  const occupiedLabel = (() => {
-    if (!isOccupied) return "";
-    if (!sessionId) return hydratingSession ? "Загрузка…" : "Сессия не найдена";
-    if (busy) return "…";
-    if (hydratingSession && !canCountdown) return "Загрузка…";
-    if (occupiedShowComplete) return "Завершить";
-    if (occupiedPaused && sessionCountdownLabel) return `Продолжить (${sessionCountdownLabel})`;
-    if (occupiedRunning && sessionCountdownLabel) return `Пауза (${sessionCountdownLabel})`;
-    if (canCountdown && sessionCountdownLabel) return `Пауза (${sessionCountdownLabel})`;
-    return "Пауза";
-  })();
+  async function cancelWaiting() {
+    if (!room.pendingSessionId || busy) return;
+    setBusy(true);
+    try {
+      await gameSessionsService.cancelPending(room.pendingSessionId);
+      onSessionsChange?.();
+    } catch (e) {
+      window.alert(readApiUserError(e, "Не удалось отменить запуск"));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
-    <div className={`flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between ${dashboardRowFill}`}>
-      <span className="text-sm font-medium text-white">{room.name}</span>
-      <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-3">
-        {isWaiting && (
+    <article className="crm-room-card" data-offline={offline || undefined}>
+      <div><p className="crm-status" data-color={color}>{status}</p><h2>{room.name}</h2></div>
+      <div className="crm-room-card-bottom">
+        {offline ? <p>{offlineText}</p> : isFree ? <p>Готова к запуску</p> : (
           <>
-            <span className="text-sm text-text-secondary min-w-0 sm:max-w-[min(100%,22rem)]">
-              {hallAwaitsHud ? "Лобби на экране: " : "Игроки в ожидании: "}
-              <span className="text-white">{formatWaitingPlayersLine(waitingNames)}</span>
-              {hallAwaitsHud ? (
-                <span className="mt-0.5 block text-xs text-text-muted">
-                  Режим и «НАЧАТЬ ИГРУ» — на моноблоке
-                </span>
-              ) : null}
-            </span>
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {hallAwaitsHud ? (
-                <span
-                  className="inline-flex min-h-[2.25rem] min-w-[6rem] items-center justify-center gap-1.5 rounded-full border border-surface-border px-3 py-1.5 text-sm font-medium text-text-secondary"
-                  title="Старт только кнопкой на HUD комнаты"
-                >
-                  {waitingLabel}
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy || !roomProp.pendingSessionToken}
-                  onClick={() => void handlePrimarySessionAction()}
-                  className="inline-flex min-h-[2.25rem] min-w-[6rem] items-center justify-center gap-1.5 rounded-full bg-cyan px-3 py-1.5 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Play className="h-4 w-4 shrink-0 fill-current" />
-                  <span className="whitespace-nowrap">{waitingLabel}</span>
-                </button>
-              )}
+            {sessionCountdownLabel && <div><small>Осталось</small><b className="crm-room-clock">{sessionCountdownLabel}</b></div>}
+            <div>
+              <p>{mode}</p>
+              <small>Игроки: {(isWaiting ? waitingNames : inGameNames).join(", ") || "Гости"}</small>
+              {isWaiting && !room.useDevCommands && <small>Старт на экране комнаты</small>}
             </div>
           </>
         )}
-        {isFree && (
-          <div className="flex flex-wrap items-center justify-end gap-3">
-            <button
-              type="button"
-              onClick={() => onLaunch?.({ id: room.id, name: room.name })}
-              className="flex items-center gap-1.5 border-0 bg-transparent p-0 text-sm font-medium text-cyan transition-opacity hover:opacity-90 cursor-pointer"
-            >
-              <CirclePlus className="h-4 w-4 shrink-0" strokeWidth={2} />
-              Запустить
-            </button>
-            <span className="text-sm font-medium text-success">Свободно</span>
-          </div>
-        )}
-        {isOccupied && (
-          <>
-            <span className="text-sm text-text-secondary min-w-0 sm:max-w-[min(100%,22rem)]">
-              Игроки:{" "}
-              <span className="text-white">
-                {inGameNames.length
-                  ? formatWaitingPlayersLine(inGameNames)
-                  : "Гости"}
-              </span>
-            </span>
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {!occupiedShowComplete ? (
-                <button
-                  type="button"
-                  disabled={sessionEndBlocked}
-                  onClick={() => void handleFinalizeSession()}
-                  title="Полностью остановить комнату и завершить сессию (списание за сыгранное время)"
-                  className="inline-flex min-h-[2.25rem] min-w-[6.5rem] items-center justify-center gap-1.5 rounded-full border border-danger/55 bg-transparent px-3 py-1.5 text-sm font-medium text-danger transition-opacity hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <CircleStop className="h-4 w-4 shrink-0" />
-                  <span className="whitespace-nowrap">Стоп</span>
-                </button>
-              ) : null}
-              <button
-                type="button"
-                disabled={
-                  busy ||
-                  !sessionId ||
-                  (hydratingSession && !canCountdown)
-                }
-                onClick={() => void handlePrimarySessionAction()}
-                className={`inline-flex min-h-[2.25rem] min-w-[7rem] items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium transition-opacity disabled:cursor-not-allowed disabled:opacity-50 ${
-                  occupiedShowComplete
-                    ? "bg-amber-500 text-black hover:opacity-90"
-                    : occupiedPaused
-                      ? "border border-surface-border text-white hover:bg-white/5"
-                      : "bg-cyan text-black hover:opacity-90"
-                }`}
-              >
-                {occupiedShowComplete ? (
-                  <Square className="h-4 w-4 shrink-0 fill-current" />
-                ) : null}
-                {occupiedRunning ? <Pause className="h-4 w-4 shrink-0" /> : null}
-                {occupiedPaused ? <Play className="h-4 w-4 shrink-0 fill-current" /> : null}
-                <span className="whitespace-nowrap">{occupiedLabel}</span>
-              </button>
-            </div>
-          </>
-        )}
+        <div className="crm-room-actions">
+          {offline ? <button type="button" className="crm-room-action" data-tone="light" onClick={() => setDrawer("offline")}>Проверить</button> :
+            isFree ? <button type="button" className="crm-room-action" onClick={() => onLaunch?.({ id: room.id, name: room.name })}><Play size={14} fill="currentColor" />Запустить</button> :
+            isWaiting ? <>
+              {room.pendingSessionId && <button type="button" className="crm-cash-outline" disabled={busy} onClick={() => void cancelWaiting()}>Отмена</button>}
+              {room.useDevCommands && <button type="button" className="crm-room-action" disabled={busy || !room.pendingSessionToken} onClick={() => void handlePrimarySessionAction()}><Play size={14} fill="currentColor" />Старт</button>}
+            </> : <>
+              <button type="button" className="crm-cash-outline" disabled={busy || !sessionId || hydratingSession} onClick={() => void handlePrimarySessionAction()}>{timeIsUp ? "Завершить" : room.pausedAt ? "Продолжить" : "Пауза"}</button>
+              {!timeIsUp && <button type="button" className="crm-room-action" data-tone="stop" disabled={stopBlocked} onClick={showStop}><Square size={12} fill="currentColor" />Стоп</button>}
+            </>}
+        </div>
       </div>
-    </div>
+
+      {drawer === "offline" && <CrmDrawer title={`${room.name} · ${offline ? "нет связи" : "связь восстановлена"}`} onClose={() => setDrawer(null)} footer={<>
+        <button type="button" className="crm-cash-outline" onClick={() => setDrawer(null)}>Закрыть</button>
+        <button type="button" className="crm-cash-cta" disabled={busy} onClick={async () => {
+          setBusy(true);
+          try { await onSessionsChange?.(); } finally { setBusy(false); }
+        }}>{busy ? "Проверяем…" : "Проверить снова"}</button>
+      </>}>
+        <div className="crm-drawer-stack">
+          <p className="crm-status" data-color={offline ? "red" : "green"}>{offline ? offlineText : "Связь восстановлена"}</p>
+          <section><h3 className="crm-field-heading">Станция</h3><div className="crm-drawer-row"><div className="text-left"><p>Room Agent · {room.name}</p><small>Последний сигнал {live?.lastHeartbeatAt ? new Date(live.lastHeartbeatAt).toLocaleTimeString("ru-RU", { timeZone: "Asia/Almaty", hour: "2-digit", minute: "2-digit" }) : "не зарегистрирован"}</small></div></div></section>
+          {isOccupied && <section><h3 className="crm-field-heading">Игра в комнате</h3><div className="crm-drawer-row"><div><p>{inGameNames.join(", ") || "Гости"}</p><small>{mode} · осталось {sessionCountdownLabel || "—"}</small></div><button type="button" className="crm-cash-outline" disabled={stopBlocked} onClick={showStop}>Остановить игру</button></div></section>}
+          <section>
+            <h3 className="crm-field-heading">Что проверить</h3>
+            <div className="crm-drawer-row"><div className="text-left">1. Моноблок включён<small>На экране нет ошибки, игра отвечает</small></div></div>
+            <div className="crm-drawer-row"><div className="text-left">2. Перезапустите Room Agent<small>Ярлык «OYNA Agent» на рабочем столе моноблока</small></div></div>
+            <div className="crm-drawer-row"><div className="text-left">3. Интернет в комнате<small>Wi-Fi или кабель к моноблоку</small></div></div>
+            <div className="crm-drawer-row"><div className="text-left">4. Связь всё ещё отсутствует<small>Обратитесь в техподдержку OYNA</small></div></div>
+          </section>
+          <p className="crm-drawer-card">«Проверить снова» обновит состояние комнаты по последнему сигналу Room Agent.</p>
+        </div>
+      </CrmDrawer>}
+
+      {drawer === "stop" && <CrmDrawer title="Остановить игру?" onClose={() => setDrawer(null)} footer={<>
+        <button type="button" className="crm-cash-outline" onClick={() => setDrawer(null)}>Отмена</button>
+        <button type="button" className="crm-cash-cta crm-stop-cta" disabled={stopBlocked || (commentRequired && !comment.trim())} onClick={() => stop()}>{busy ? "Останавливаем…" : "Остановить игру"}</button>
+      </>}>
+        <div className="crm-drawer-stack">
+          <p className="crm-status" data-color={offline ? "red" : "green"}>{room.name} · {status.toLowerCase()} · осталось {sessionCountdownLabel || "—"}</p>
+          <section>
+            <h3 className="crm-field-heading">Сеанс</h3>
+            <div className="crm-drawer-row"><div className="text-left">{inGameNames.join(", ") || "Гости"}<small>{mode}</small></div></div>
+            <div className="crm-drawer-row"><div className="text-left">Осталось {sessionCountdownLabel || "—"}<small>Минуты списаны при старте</small></div></div>
+          </section>
+          <p className="crm-drawer-card crm-stop-warning">Игра остановится сразу, очки не засчитаются. Оставшиеся минуты можно начислить в журнале сеансов.</p>
+          <section>
+            <h3 className="crm-field-heading">Почему останавливаете</h3>
+            <div className="crm-cash-chips">{stopReasons.map((reason) => <button type="button" key={reason} aria-pressed={stopReason === reason} onClick={() => setStopReason(reason)}>{stopReason === reason && <Check size={14} />}{reason}</button>)}</div>
+            <label className="crm-form-field"><span>Комментарий</span><input value={comment} maxLength={300} onChange={(e) => setComment(e.target.value)} /><small>Обязателен для «Сбой комнаты» и «Другое»</small></label>
+          </section>
+          {stopReason === "Сбой комнаты" && playerUserIdsForEnd.length > 0 && <div className="crm-drawer-row"><div>Компенсация<small>Выберите игроков и минуты после остановки</small></div><button type="button" className="crm-cash-outline" disabled={stopBlocked || !comment.trim()} onClick={() => stop(true)}>Остановить и компенсировать</button></div>}
+          {error && <p className="text-danger" role="alert">{error}</p>}
+        </div>
+      </CrmDrawer>}
+    </article>
   );
 }
 
@@ -540,28 +523,28 @@ export function RoomControlList({
   onLaunchHandled?: () => void;
 }) {
   const [rooms, setRooms] = useState<DashboardRoom[]>([]);
-  const [live, setLive] = useState<Record<string, { offline: boolean; mode: string | null }>>({});
+  const [live, setLive] = useState<Record<string, LiveRoom>>({});
   const [loaded, setLoaded] = useState(false);
   const [launchRoom, setLaunchRoom] = useState<{ id: string; name: string } | null>(null);
 
-  const refresh = useCallback(() => {
-    statsService
+  const refresh = useCallback(async () => {
+    await Promise.all([statsService
       .getDashboard(venueId ?? undefined)
       .then((d: { rooms?: unknown[] }) => {
         setRooms((d?.rooms ?? []).map(normalizeDashboardRoom));
         setLoaded(true);
       })
-      .catch(() => setLoaded(true));
+      .catch(() => setLoaded(true)),
     api
       .get("/live", { params: { venueId: venueId || undefined } })
       .then(({ data }) => {
-        const map: Record<string, { offline: boolean; mode: string | null }> = {};
+        const map: Record<string, LiveRoom> = {};
         for (const r of Array.isArray(data) ? data : []) {
-          map[String(r.roomId)] = { offline: Boolean(r.offline), mode: r.mode ? String(r.mode) : null };
+          map[String(r.roomId)] = { offline: Boolean(r.offline), mode: r.mode ? String(r.mode) : null, lastHeartbeatAt: r.lastHeartbeatAt ?? null, isTournament: Boolean(r.isTournament) };
         }
         setLive(map);
       })
-      .catch(() => {});
+      .catch(() => {})]);
   }, [venueId]);
 
   useEffect(() => {
@@ -589,24 +572,14 @@ export function RoomControlList({
 
   if (!loaded) return <p className="text-sm text-text-secondary">Загрузка комнат…</p>;
 
+  const order = new Map(Object.keys(live).map((id, index) => [id, index]));
+  const orderedRooms = [...rooms].sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+
   return (
     <>
-      <div className="flex flex-col gap-2">
+      <div className="crm-room-grid">
         {rooms.length === 0 ? <p className="text-sm text-text-secondary">Комнат нет</p> : null}
-        {rooms.map((room) => (
-          <div key={room.id}>
-            {live[room.id]?.offline ? (
-              <p className="mb-1 flex items-center gap-1.5 text-xs text-danger">
-                <WifiOff className="h-3.5 w-3.5" /> {room.name}: нет связи с комнатой
-              </p>
-            ) : live[room.id]?.mode && room.status === "occupied" ? (
-              <p className="mb-1 text-xs text-text-secondary">
-                {room.name}: режим «{live[room.id]?.mode}»
-              </p>
-            ) : null}
-            <RoomStatusRow room={room} onLaunch={(r) => setLaunchRoom(r)} onSessionsChange={refresh} />
-          </div>
-        ))}
+        {orderedRooms.map((room) => <RoomStatusRow key={room.id} room={room} live={live[room.id]} onLaunch={setLaunchRoom} onSessionsChange={refresh} />)}
       </div>
       <LaunchRoomModal
         target={launchRoom}

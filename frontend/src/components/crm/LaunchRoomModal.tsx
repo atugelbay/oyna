@@ -1,9 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
-import { Check, Plus, UserPlus, X } from "lucide-react";
-import { Button } from "@/components/ui/Button";
+import { CrmDrawer } from "@/components/crm/CrmDrawer";
+import { Plus, Search, X } from "lucide-react";
 import { roomsService } from "@/services/rooms.service";
 import { gameModesService } from "@/services/game-modes.service";
 import { gameSessionsService } from "@/services/game-sessions.service";
@@ -127,13 +126,7 @@ function normalizeRoomModes(list: unknown): RoomModeRow[] {
   return withIndex.map(({ _apiIndex: _, ...row }) => row);
 }
 
-function BackIcon() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M19 12H5M12 19l-7-7 7-7" />
-    </svg>
-  );
-}
+
 
 type LaunchRoomModalProps = {
   target: LaunchRoomTarget | null;
@@ -155,7 +148,6 @@ export function LaunchRoomModal({ target, isOpen, onClose, onSessionStarted }: L
   const [selectedSessionModeId, setSelectedSessionModeId] = useState<string | null>(null);
   const [players, setPlayers] = useState<PickedPlayer[]>([]);
   const [playerSearch, setPlayerSearch] = useState("");
-  const [playerSearchFocused, setPlayerSearchFocused] = useState(false);
   const [searchResults, setSearchResults] = useState<PickedPlayer[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -171,7 +163,6 @@ export function LaunchRoomModal({ target, isOpen, onClose, onSessionStarted }: L
     setSubmitError(null);
     setPlayers([]);
     setPlayerSearch("");
-    setPlayerSearchFocused(false);
     setSearchResults([]);
     setLoading(true);
 
@@ -418,51 +409,26 @@ export function LaunchRoomModal({ target, isOpen, onClose, onSessionStarted }: L
   if (!mounted || !isOpen || !target) return null;
 
   const chipBase =
-    "rounded-lg border px-3 py-2 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40";
-  const chipOff = "border-surface-border bg-[#1A2430] text-text-primary hover:border-surface-border/80";
-  const chipOn = "border-white bg-white text-black";
+    "rounded-lg border px-3 py-1.5 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40";
+  const chipOff = "border-surface-border text-text-secondary hover:border-surface-border/80";
+  const chipOn = "border-[#eaf6ff] bg-[#eaf6ff] text-[#0e141a]";
 
   const modeMissing = !effectiveModeId;
   const hasPlayerBelowMinBalance = players.some(
     (p) => typeof p.balanceSeconds === "number" && p.balanceSeconds < MIN_BALANCE_SECONDS,
   );
-  const playerSearchLabelFloating = playerSearchFocused || playerSearch.length > 0;
-  const playerSearchBorderActive = playerSearchFocused || searchResults.length > 0;
 
-  return createPortal(
-    <div className="fixed inset-0 z-[200] h-[100dvh] w-full max-w-[100vw]">
-      <button
-        type="button"
-        className="absolute inset-0 h-full min-h-[100dvh] w-full border-0 bg-black/25 p-0 backdrop-blur-xl"
-        onClick={onClose}
-        aria-label="Закрыть"
-      />
-      <div
-        className="absolute bottom-0 left-1/2 top-0 z-10 flex w-full max-w-xl -translate-x-1/2 flex-col bg-[#141C26] shadow-none"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="launch-room-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6"
-          style={{ paddingTop: "max(1.5rem, calc(env(safe-area-inset-top, 0px) + 0.75rem))" }}
-        >
-          <div className="my-auto mx-auto flex w-full max-w-md flex-col gap-6 pb-10 pt-4">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-surface-border text-white transition-colors hover:bg-white/5"
-                aria-label="Назад"
-              >
-                <BackIcon />
-              </button>
-              <h2 id="launch-room-title" className="text-lg font-semibold text-white">
-                {target.name}
-              </h2>
-            </div>
-
+  return (
+    <CrmDrawer title="Запуск комнаты" onClose={onClose} footer={
+      <button type="button" className="crm-cash-cta" disabled={loading || !!loadError || submitting || modeMissing || !playerCountOk || hasPlayerBelowMinBalance} onClick={() => void handleConfirm()}>
+        {submitting ? "Запуск…" : useDevCommands ? "Подтвердить" : "Посадить в лобби"}
+      </button>
+    }>
+      <div className="crm-drawer-stack">
+        <div className="crm-drawer-card">
+          <p>{target.name}</p>
+          {!useDevCommands && <small>Игроки попадут в лобби моноблока. Игра начнётся по кнопке «НАЧАТЬ ИГРУ» на экране комнаты.</small>}
+        </div>
             {loading ? (
               <p className="text-sm text-text-secondary">Загрузка…</p>
             ) : loadError ? (
@@ -471,7 +437,7 @@ export function LaunchRoomModal({ target, isOpen, onClose, onSessionStarted }: L
               <>
                 {useEngineCatalog ? (
                   <div className="flex flex-col gap-2">
-                    <p className="text-xs font-medium uppercase tracking-wide text-text-secondary">
+                    <p className="crm-field-heading">
                       Режим с моноблока
                     </p>
                     <p className="text-xs text-text-secondary">
@@ -525,38 +491,7 @@ export function LaunchRoomModal({ target, isOpen, onClose, onSessionStarted }: L
                 ) : (
                   <>
                     <div className="flex flex-col gap-2">
-                      <p className="text-xs font-medium uppercase tracking-wide text-text-secondary">Выбор сессии</p>
-                      {sessionOptions.length === 0 ? (
-                        <p className="text-sm text-text-secondary">
-                          Каталог с моноблока ещё не пришёл (запустите Room Agent). Пока — длительность комнаты:{" "}
-                          <span className="text-white">{formatMinutesLabel(roomDefaultSeconds / 60)}</span>.
-                        </p>
-                      ) : (
-                        <div className="flex flex-wrap gap-2">
-                          {sessionOptions.map((s) => {
-                            const selected = selectedSessionModeId === s.id;
-                            const sec = s.durationSeconds ?? 0;
-                            return (
-                              <button
-                                key={s.id}
-                                type="button"
-                                onClick={() => setSelectedSessionModeId(s.id)}
-                                className={`${chipBase} shrink-0 whitespace-nowrap ${selected ? chipOn : chipOff}`}
-                              >
-                                <span className="font-medium">{s.name}</span>
-                                <span className={selected ? "text-black/65" : "text-text-secondary"}>
-                                  {" "}
-                                  - {formatMinutesLabel(sec / 60)}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex flex-col gap-2">
-                      <p className="text-xs font-medium uppercase tracking-wide text-text-secondary">Режим игры</p>
+                      <p className="crm-field-heading">Режим игры</p>
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
@@ -589,43 +524,46 @@ export function LaunchRoomModal({ target, isOpen, onClose, onSessionStarted }: L
                         <p className="text-xs text-danger">Для этой комнаты не настроен выбранный режим</p>
                       ) : null}
                     </div>
+                    <div className="flex flex-col gap-2">
+                      <p className="crm-field-heading">Сессия</p>
+                      {sessionOptions.length === 0 ? (
+                        <p className="text-sm text-text-secondary">
+                          Каталог с моноблока ещё не пришёл (запустите Room Agent). Пока — длительность комнаты:{" "}
+                          <span className="text-white">{formatMinutesLabel(roomDefaultSeconds / 60)}</span>.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          {sessionOptions.map((s) => {
+                            const selected = selectedSessionModeId === s.id;
+                            const sec = s.durationSeconds ?? 0;
+                            return (
+                              <button
+                                key={s.id}
+                                type="button"
+                                onClick={() => setSelectedSessionModeId(s.id)}
+                                className={`${chipBase} shrink-0 whitespace-nowrap ${selected ? chipOn : chipOff}`}
+                              >
+                                <span className="font-medium">{s.name}</span>
+                                <span className={selected ? "text-black/65" : "text-text-secondary"}>
+                                  {" "}
+                                  - {formatMinutesLabel(sec / 60)}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
                   </>
                 )}
 
-                <div className="rounded-xl border border-surface-border/50 bg-[#1A2430]/80 p-4">
-                  <p className="mb-3 text-xs font-medium uppercase tracking-wide text-text-secondary">Игроки</p>
-                  <div className="relative">
-                    <label
-                      className={`pointer-events-none absolute z-10 transition-all duration-200 ${
-                        playerSearchLabelFloating
-                          ? "-top-2.5 left-3 bg-[#1A2430] px-1 text-xs text-cyan"
-                          : "left-10 top-1/2 -translate-y-1/2 text-sm text-text-secondary"
-                      }`}
-                    >
-                      Введите никнейм чтобы добавить
-                    </label>
-                    <UserPlus
-                      className={`pointer-events-none absolute left-3 z-[1] h-[18px] w-[18px] text-text-secondary ${
-                        playerSearchLabelFloating ? "top-4" : "top-1/2 -translate-y-1/2"
-                      }`}
-                      strokeWidth={1.75}
-                    />
-                    <input
-                      type="search"
-                      value={playerSearch}
-                      onChange={(e) => setPlayerSearch(e.target.value)}
-                      onFocus={() => setPlayerSearchFocused(true)}
-                      onBlur={() => setPlayerSearchFocused(false)}
-                      autoComplete="off"
-                      className={`h-14 w-full rounded-lg border bg-bg-secondary pl-10 pr-3 text-sm text-text-primary outline-none transition-colors ${
-                        playerSearchLabelFloating ? "pt-4" : ""
-                      } ${
-                        playerSearchBorderActive
-                          ? "border-cyan shadow-[0_0_0_1px_rgba(0,229,255,0.28)]"
-                          : "border-surface-border"
-                      }`}
-                    />
-                  </div>
+                <section>
+                  <h3 className="crm-field-heading">Игроки</h3>
+                  <label className="crm-cash-search">
+                    <input type="search" value={playerSearch} onChange={(e) => setPlayerSearch(e.target.value)} autoComplete="off" placeholder="Никнейм игрока" aria-label="Никнейм игрока" />
+                    <Search size={21} />
+                  </label>
                   {playerSearch.trim().length > 0 && playerSearch.trim().length < 2 ? (
                     <p className="mt-2 text-xs text-text-secondary">Не меньше 2 символов</p>
                   ) : null}
@@ -689,7 +627,7 @@ export function LaunchRoomModal({ target, isOpen, onClose, onSessionStarted }: L
                       {players.map((p) => (
                         <div
                           key={p.id}
-                          className="flex items-center gap-3 rounded-lg border border-surface-border bg-bg-secondary px-3 py-2.5"
+                          className="flex min-h-14 items-center gap-4"
                         >
                           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#122A3D] text-[13px] font-bold text-cyan">
                             {p.nickname.trim().charAt(0).toUpperCase() || "?"}
@@ -724,40 +662,12 @@ export function LaunchRoomModal({ target, isOpen, onClose, onSessionStarted }: L
                     В сессии игроков: {players.length} (минимум 1). У каждого — не менее {MIN_BALANCE_SECONDS / 60}{" "}
                     мин на балансе. Списание — при старте игры на экране.
                   </p>
-                </div>
+                </section>
 
-                {!useDevCommands ? (
-                  <p className="text-xs text-text-secondary">
-                    Зал с железом: игроки уйдут в лобби моноблока. Режим и «НАЧАТЬ ИГРУ» — на HUD комнаты.
-                  </p>
-                ) : null}
-
-                {submitError ? <p className="text-sm text-danger">{submitError}</p> : null}
-
-                <Button
-                  type="button"
-                  disabled={
-                    submitting ||
-                    modeMissing ||
-                    !playerCountOk ||
-                    hasPlayerBelowMinBalance
-                  }
-                  onClick={() => void handleConfirm()}
-                  className="inline-flex w-fit items-center gap-2"
-                >
-                  <Check className="h-4 w-4 shrink-0" strokeWidth={2.5} />
-                  {submitting
-                    ? "Запуск…"
-                    : useDevCommands
-                      ? "Подтвердить"
-                      : "Посадить в лобби"}
-                </Button>
+                {submitError ? <p className="text-sm text-danger" role="alert">{submitError}</p> : null}
               </>
             )}
-          </div>
-        </div>
       </div>
-    </div>,
-    document.body,
+    </CrmDrawer>
   );
 }

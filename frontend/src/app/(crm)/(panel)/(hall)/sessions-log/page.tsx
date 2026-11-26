@@ -1,14 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { Check, CircleAlert, Gamepad2 } from "lucide-react";
 import api from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { useCrmVenue } from "@/lib/venue-context";
 import { sessionOutcomeLabel } from "@/lib/crm-labels";
 import { almatyRange, almatyToday } from "@/lib/almaty";
 import { readApiUserError } from "@/lib/api-error-message";
+import { CrmDrawer } from "@/components/crm/CrmDrawer";
+import { HallHeader } from "@/components/crm/HallHeader";
 
-const REASONS = [
+const reasons = [
   { value: "GAME_FAILURE", label: "Сбой игры" },
   { value: "EQUIPMENT_FAILURE", label: "Сбой оборудования" },
   { value: "OTHER", label: "Другое" },
@@ -17,269 +20,206 @@ const REASONS = [
 type JournalRow = {
   id: string;
   start: string | null;
-  end: string | null;
   room: string;
   mode: string;
   outcome: string;
   playerMinutes: { userId: string; nickname: string; minutes: number }[];
   unplayedMinutes: number;
+  paidMinutes: number;
+  bonusMinutes: number;
   compensations: { id: string; note: string }[];
   compensatedAt: string | null;
+  endReason: string | null;
 };
 
-function fmtTime(iso: string) {
-  return new Date(iso).toLocaleTimeString("ru-RU", { timeZone: "Asia/Almaty", hour: "2-digit", minute: "2-digit" });
+function fmtTime(iso: string | null) {
+  return iso ? new Date(iso).toLocaleTimeString("ru-RU", { timeZone: "Asia/Almaty", hour: "2-digit", minute: "2-digit" }) : "—";
 }
+
+function tone(outcome: string) {
+  return outcome === "INTERRUPTED" ? "amber" : outcome === "COMPENSATED" ? "cyan" : outcome === "COMPLETED" ? "green" : undefined;
+}
+
+const daysAgo = (days: number) => almatyToday(new Date(Date.now() - days * 86400000));
 
 export default function SessionsLogPage() {
   const { selectedVenueId } = useCrmVenue();
   const { user } = useAuth();
   const isAdmin = user?.role?.toUpperCase() === "ADMIN";
   const [rows, setRows] = useState<JournalRow[]>([]);
+  const [total, setTotal] = useState(0);
   const [rooms, setRooms] = useState<{ roomId: string; name: string }[]>([]);
-  const [date, setDate] = useState(almatyToday());
+  const [period, setPeriod] = useState("today");
+  const [from, setFrom] = useState(almatyToday);
+  const [to, setTo] = useState(almatyToday);
   const [roomId, setRoomId] = useState("");
+  const [page, setPage] = useState(1);
   const [onlyInterrupted, setOnlyInterrupted] = useState(false);
+  const [requestedCompensation, setRequestedCompensation] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
   const [comp, setComp] = useState<JournalRow | null>(null);
+  const fromDate = isAdmin && period === "custom" ? from : daysAgo(isAdmin && period === "7d" ? 6 : isAdmin && period === "30d" ? 29 : 0);
+  const toDate = isAdmin && period === "custom" ? to : almatyToday();
 
-  // С главной «Компенсация» → /sessions-log?filter=interrupted
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("filter") === "interrupted") setOnlyInterrupted(true);
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("filter") === "interrupted") setOnlyInterrupted(true);
+    if (url.searchParams.has("compensate")) {
+      setRequestedCompensation(url.searchParams.get("compensate"));
+      url.searchParams.delete("compensate");
+      window.history.replaceState(null, "", url);
+    }
   }, []);
 
-  const load = useCallback(() => {
-    api
-      .get("/sessions-journal", {
-        params: { venueId: selectedVenueId || undefined, roomId: roomId || undefined, ...almatyRange(date, date) },
-      })
-      .then(({ data }) => setRows(data.data ?? []))
-      .catch((e) => {
-        setRows([]);
-        setError(readApiUserError(e, "Журнал не загрузился"));
+  const load = useCallback(async () => {
+    if (!selectedVenueId || !fromDate || !toDate || fromDate > toDate) return;
+    try {
+      const { data } = await api.get("/sessions-journal", {
+        params: { venueId: selectedVenueId, roomId: roomId || undefined, ...almatyRange(fromDate, toDate), page },
       });
-  }, [selectedVenueId, roomId, date]);
+      setRows(data.data ?? []);
+      setTotal(data.meta?.total ?? 0);
+      setError("");
+    } catch (e) {
+      setRows([]);
+      setTotal(0);
+      setError(readApiUserError(e, "Журнал не загрузился"));
+    }
+  }, [selectedVenueId, roomId, fromDate, toDate, page]);
+
+  useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (!requestedCompensation) return;
+    const row = rows.find((item) => item.id === requestedCompensation);
+    if (row?.playerMinutes.length && (isAdmin || !row.compensatedAt)) {
+      setComp(row);
+      setRequestedCompensation(null);
+    }
+  }, [rows, requestedCompensation, isAdmin]);
 
   useEffect(() => {
-    api
-      .get("/live", { params: { venueId: selectedVenueId || undefined } })
-      .then(({ data }) => setRooms(Array.isArray(data) ? data.map((r: any) => ({ roomId: r.roomId, name: r.name })) : []))
+    setRoomId("");
+    setPage(1);
+    if (!selectedVenueId) return;
+    api.get("/live", { params: { venueId: selectedVenueId } })
+      .then(({ data }) => setRooms(Array.isArray(data) ? data : []))
       .catch(() => setRooms([]));
   }, [selectedVenueId]);
 
   async function download() {
-    const { data } = await api.get("/sessions-journal/export", {
-      params: { venueId: selectedVenueId || undefined },
-      responseType: "blob",
-    });
-    const url = URL.createObjectURL(data);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "oyna-sessions.xls";
-    link.click();
-    URL.revokeObjectURL(url);
+    try {
+      const { data } = await api.get("/sessions-journal/export", {
+        params: { venueId: selectedVenueId, roomId: roomId || undefined, ...almatyRange(fromDate, toDate) },
+        responseType: "blob",
+      });
+      const url = URL.createObjectURL(data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "oyna-sessions.xls";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (e) { setError(readApiUserError(e, "Не удалось скачать журнал")); }
   }
 
   const visible = onlyInterrupted ? rows.filter((r) => r.outcome === "INTERRUPTED") : rows;
 
   return (
-    <div className="space-y-3 text-text-primary">
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold">Сеансы</h1>
-        <button type="button" onClick={download} className="min-h-11 rounded-xl bg-bg-secondary px-3 text-sm">
-          Скачать Excel
-        </button>
+    <>
+      <HallHeader subtitle="Журнал сеансов" action={<button type="button" className="crm-cash-outline" disabled={!selectedVenueId} onClick={() => void download()}>Скачать Excel</button>} />
+      <div className="crm-hall-content">
+        <div className="crm-filter-row">
+          <div className="crm-cash-chips">
+            {(isAdmin ? [["today", "Сегодня"], ["7d", "7 дней"], ["30d", "30 дней"], ["custom", "Указать период"]] : [["today", "Сегодня"]]).map(([id, label]) => <button type="button" key={id} aria-pressed={period === id} onClick={() => { setPeriod(id); setPage(1); }}>{period === id && <Check size={14} />}{label}</button>)}
+          </div>
+          {period === "custom" && isAdmin && <>
+            <input type="date" aria-label="Начало периода" value={from} max={to} onChange={(e) => { setFrom(e.target.value); setPage(1); }} />
+            <input type="date" aria-label="Конец периода" value={to} min={from} onChange={(e) => { setTo(e.target.value); setPage(1); }} />
+          </>}
+          <select aria-label="Фильтр комнат" className="sm:ml-12" value={roomId} onChange={(e) => { setRoomId(e.target.value); setPage(1); }}><option value="">Комнаты: Все</option>{rooms.map((r) => <option key={r.roomId} value={r.roomId}>{r.name}</option>)}</select>
+          {onlyInterrupted && <button type="button" className="crm-cash-outline" onClick={() => setOnlyInterrupted(false)}>Сбросить фильтр</button>}
+        </div>
+        <div className="crm-stat-row">
+          <div className="crm-stat-card"><Gamepad2 size={21} /><div><small>Общее количество сеансов</small><b>{total}</b></div></div>
+          <button type="button" className="crm-stat-card" aria-pressed={onlyInterrupted} onClick={() => setOnlyInterrupted(!onlyInterrupted)}><CircleAlert size={21} /><div><small>Прерванные сеансы{total > rows.length ? " на странице" : ""}</small><b>{rows.filter((r) => r.outcome === "INTERRUPTED" || r.outcome === "COMPENSATED").length}</b></div></button>
+        </div>
+        {error && <p className="text-danger" role="alert">{error}</p>}
+        {ok && <p className="text-success" role="status">{ok}</p>}
+        <div className="crm-table-wrap">
+          <table className="crm-data-table crm-journal-table">
+            <thead><tr><th>Время</th><th>Комната</th><th>Игроки</th><th>Списано</th><th>Компенсация</th><th>Статус</th><th aria-label="Действия" /></tr></thead>
+            <tbody>
+              {visible.map((row) => {
+                const repeated = row.compensations.length > 0 || Boolean(row.compensatedAt);
+                const hasPlayers = row.playerMinutes.length > 0;
+                return <tr key={row.id} data-selected={comp?.id === row.id || undefined}>
+                  <td><b>{fmtTime(row.start)}</b></td>
+                  <td>{row.room}<small>{row.mode}</small></td>
+                  <td>{hasPlayers ? row.playerMinutes.map((p) => `${p.nickname} ${p.minutes}`).join(" · ") : <><span>Гость</span><small>Без бонусов и рейтинга</small></>}</td>
+                  <td>{row.paidMinutes + row.bonusMinutes > 0 ? <>{row.paidMinutes + row.bonusMinutes} мин<small>оплаченных {row.paidMinutes} · бонусных {row.bonusMinutes}</small></> : "—"}</td>
+                  <td>{row.compensations.length ? row.compensations.map((c) => <small key={c.id}>{c.note}</small>) : "—"}{repeated && !isAdmin && <small>Повторно — только владелец</small>}</td>
+                  <td><span className="crm-status" data-color={tone(row.outcome)}>{sessionOutcomeLabel(row.outcome)}</span>{row.endReason && <small>{row.endReason}</small>}</td>
+                  <td>{hasPlayers && !["PENDING", "ACTIVE", "CANCELLED"].includes(row.outcome) && <button type="button" className="crm-cash-outline" disabled={repeated && !isAdmin} onClick={() => setComp(row)}>{repeated && isAdmin ? "Компенсировать ещё" : "Компенсировать"}</button>}</td>
+                </tr>;
+              })}
+              {visible.length === 0 && <tr><td colSpan={7} className="text-text-secondary">{onlyInterrupted ? "Прерванных сеансов нет" : "Сеансов нет"}</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        {total > 200 && <div className="crm-filter-row justify-end">
+          <button type="button" className="crm-cash-outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Назад</button>
+          <span>Страница {page}</span>
+          <button type="button" className="crm-cash-outline" disabled={page * 200 >= total} onClick={() => setPage(page + 1)}>Далее</button>
+        </div>}
       </div>
-
-      <div className="flex flex-wrap gap-2">
-        <input
-          type="date"
-          value={date}
-          disabled={!isAdmin}
-          onChange={(e) => setDate(e.target.value || almatyToday())}
-          title={isAdmin ? undefined : "Сотрудник видит сеансы за сегодня"}
-          className="min-h-11 rounded-xl bg-bg-secondary px-3 text-sm disabled:opacity-60"
-        />
-        <select value={roomId} onChange={(e) => setRoomId(e.target.value)} className="min-h-11 rounded-xl bg-bg-secondary px-3 text-sm">
-          <option value="">Все комнаты</option>
-          {rooms.map((r) => (
-            <option key={r.roomId} value={r.roomId}>
-              {r.name}
-            </option>
-          ))}
-        </select>
-        <label className="flex min-h-11 items-center gap-2 rounded-xl bg-bg-secondary px-3 text-sm">
-          <input type="checkbox" checked={onlyInterrupted} onChange={(e) => setOnlyInterrupted(e.target.checked)} className="h-4 w-4" />
-          Только прерванные
-        </label>
-      </div>
-
-      {error ? <p className="text-sm text-red-400">{error}</p> : null}
-      {ok ? <p className="text-sm text-success">{ok}</p> : null}
-      {visible.length === 0 ? (
-        <p className="text-sm text-text-secondary">{onlyInterrupted ? "Прерванных сеансов нет" : "Сеансов нет"}</p>
-      ) : null}
-
-      {visible.map((row) => {
-        const canCompensate = row.playerMinutes.length > 0 && (isAdmin || row.compensations.length === 0) && !(row.compensatedAt && !isAdmin);
-        return (
-          <article key={row.id} className="rounded-xl bg-bg-secondary p-3 text-sm">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <p className="font-semibold">
-                {row.room} · {row.mode}
-              </p>
-              <span
-                className={`text-xs ${
-                  row.outcome === "INTERRUPTED" ? "text-amber-300" : row.outcome === "COMPENSATED" ? "text-cyan" : "text-text-secondary"
-                }`}
-              >
-                {sessionOutcomeLabel(row.outcome)}
-              </span>
-            </div>
-            <p className="text-text-secondary">
-              {row.start ? fmtTime(row.start) : "—"}
-              {row.end ? ` – ${fmtTime(row.end)}` : ""}
-            </p>
-            <p>
-              {row.playerMinutes.length
-                ? row.playerMinutes.map((p) => `${p.nickname} ${p.minutes}`).join(", ")
-                : "Гость"}
-            </p>
-            {row.compensations.map((c) => (
-              <p key={c.id} className="text-cyan">
-                {c.note}
-              </p>
-            ))}
-            {canCompensate ? (
-              <button type="button" onClick={() => setComp(row)} className="mt-2 min-h-11 rounded-xl bg-bg-card px-3">
-                {row.compensations.length ? "Компенсировать ещё раз" : "Компенсировать"}
-              </button>
-            ) : null}
-          </article>
-        );
-      })}
-
-      {comp ? (
-        <CompensateModal
-          row={comp}
-          onClose={() => setComp(null)}
-          onDone={(note) => {
-            setComp(null);
-            setOk(note);
-            load();
-          }}
-        />
-      ) : null}
-    </div>
+      {comp && <CompensateDrawer key={comp.id} row={comp} onClose={() => setComp(null)} onDone={(note) => { setComp(null); setOk(note); void load(); }} />}
+    </>
   );
 }
 
-function CompensateModal({ row, onClose, onDone }: { row: JournalRow; onClose: () => void; onDone: (note: string) => void }) {
-  const [selected, setSelected] = useState<string[]>(row.playerMinutes.map((p) => p.userId));
-  const [minutes, setMinutes] = useState(String(row.unplayedMinutes || 10));
+function CompensateDrawer({ row, onClose, onDone }: { row: JournalRow; onClose: () => void; onDone: (note: string) => void }) {
+  const [selected, setSelected] = useState(row.playerMinutes.map((p) => p.userId));
+  const [minutes, setMinutes] = useState(String(Math.min(120, row.unplayedMinutes || 10)));
   const [reason, setReason] = useState("GAME_FAILURE");
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  function toggle(id: string) {
-    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  }
-
-  async function submit() {
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
     setError("");
     const n = Number(minutes);
     if (!selected.length) return setError("Отметьте хотя бы одного игрока");
-    if (!Number.isInteger(n) || n < 10 || n % 10 !== 0) return setError("Минуты — кратно 10");
+    if (!Number.isInteger(n) || n < 10 || n > 120 || n % 10 !== 0) return setError("Укажите от 10 до 120 минут, кратно 10");
     if (reason === "OTHER" && !comment.trim()) return setError("Для «Другое» напишите комментарий");
     setBusy(true);
     try {
-      const { data } = await api.post(`/sessions/${row.id}/compensate`, {
-        userIds: selected,
-        minutes: n,
-        reason,
-        comment: comment.trim() || undefined,
-      });
+      const { data } = await api.post(`/sessions/${row.id}/compensate`, { userIds: selected, minutes: n, reason, comment: comment.trim() || undefined });
       onDone(data.note);
-    } catch (e) {
-      setError(readApiUserError(e, "Компенсация не начислена"));
-    } finally {
-      setBusy(false);
-    }
+    } catch (e) { setError(readApiUserError(e, "Компенсация не начислена")); }
+    finally { setBusy(false); }
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-[#141C26] p-5 shadow-xl">
-        <h3 className="text-lg font-semibold">Компенсация · {row.room}</h3>
-        <p className="mt-1 text-sm text-text-secondary">Минуты начислятся как бонусные</p>
-
-        <p className="mt-4 text-sm font-medium">Игроки</p>
-        <div className="mt-2 space-y-1">
-          {row.playerMinutes.map((p) => (
-            <label key={p.userId} className="flex min-h-11 items-center gap-3 rounded-xl bg-bg-card px-3 text-sm">
-              <input type="checkbox" checked={selected.includes(p.userId)} onChange={() => toggle(p.userId)} className="h-5 w-5" />
-              {p.nickname}
-              <span className="ml-auto text-xs text-text-secondary">списано {p.minutes} мин</span>
-            </label>
-          ))}
-        </div>
-
-        <label className="mt-4 block text-sm">
-          Минут каждому (недоиграно ≈ {row.unplayedMinutes})
-          <input
-            inputMode="numeric"
-            value={minutes}
-            onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))}
-            className="mt-1 h-12 w-full rounded-xl bg-bg-card px-3 text-base"
-          />
-        </label>
-
-        <p className="mt-4 text-sm font-medium">Причина</p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {REASONS.map((r) => (
-            <button
-              key={r.value}
-              type="button"
-              onClick={() => setReason(r.value)}
-              className={`min-h-11 rounded-xl px-3 text-sm ${reason === r.value ? "bg-cyan text-black" : "bg-bg-card"}`}
-            >
-              {r.label}
-            </button>
-          ))}
-        </div>
-        <input
-          value={comment}
-          onChange={(e) => setComment(e.target.value)}
-          placeholder={reason === "OTHER" ? "Комментарий (обязательно)" : "Комментарий"}
-          className="mt-2 h-12 w-full rounded-xl bg-bg-card px-3"
-        />
-
-        {error ? <p className="mt-3 text-sm text-red-400">{error}</p> : null}
-        <div className="mt-5 flex gap-2">
-          <button type="button" className="min-h-12 flex-1 rounded-xl bg-bg-card" onClick={onClose}>
-            Назад
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void submit()}
-            className="min-h-12 flex-1 rounded-xl bg-cyan font-semibold text-black disabled:opacity-50"
-          >
-            Подтвердить
-          </button>
-        </div>
-      </div>
-    </div>
+    <CrmDrawer title="Компенсация" onClose={onClose} footer={<button type="submit" form="crm-compensation" className="crm-cash-cta" disabled={busy || !selected.length}>{busy ? "Начисляем…" : `Компенсировать ${Number(minutes || 0) * selected.length} мин`}</button>}>
+      <form id="crm-compensation" className="crm-drawer-stack" onSubmit={submit}>
+        <section>
+          <h3 className="crm-field-heading">Сеанс</h3>
+          <div className="crm-drawer-card flex flex-wrap items-center justify-between gap-2"><div>{row.room} · {fmtTime(row.start)}<small>{row.mode}</small><small>{row.playerMinutes.map((p) => `${p.nickname} ${p.minutes}`).join(" · ")}</small></div><span className="crm-status" data-color={tone(row.outcome)}>{sessionOutcomeLabel(row.outcome)}</span></div>
+        </section>
+        <section>
+          <h3 className="crm-field-heading">Кому начислить</h3>
+          {row.playerMinutes.map((p) => <label className="crm-payment-checkbox px-4" key={p.userId}><input type="checkbox" checked={selected.includes(p.userId)} onChange={() => setSelected((prev) => prev.includes(p.userId) ? prev.filter((id) => id !== p.userId) : [...prev, p.userId])} /><span>{p.nickname}<small>Списано {p.minutes} мин</small></span></label>)}
+          <label className="crm-form-field mx-4"><span>Минут каждому</span><input type="number" min={10} max={120} step={10} required value={minutes} onChange={(e) => setMinutes(e.target.value)} /><small>Бонусные минуты начисляются кратно 10</small></label>
+        </section>
+        <section>
+          <h3 className="crm-field-heading">Причина</h3>
+          <div className="crm-cash-chips mx-4">{reasons.map((r) => <button key={r.value} type="button" aria-pressed={reason === r.value} onClick={() => setReason(r.value)}>{reason === r.value && <Check size={14} />}{r.label}</button>)}</div>
+          <label className="crm-form-field mx-4"><span>Комментарий</span><input value={comment} required={reason === "OTHER"} onChange={(e) => setComment(e.target.value)} /></label>
+        </section>
+        {error && <p className="text-danger" role="alert">{error}</p>}
+      </form>
+    </CrmDrawer>
   );
 }

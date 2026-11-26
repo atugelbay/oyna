@@ -1,403 +1,368 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { Check, Pencil, Phone, Plus } from "lucide-react";
 import api from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
 import { useCrmVenue } from "@/lib/venue-context";
 import { bookingStatusLabel } from "@/lib/crm-labels";
 import { almatyRange, almatyToday } from "@/lib/almaty";
+import { readApiUserError } from "@/lib/api-error-message";
 import { formatTenge } from "@/lib/money";
-import { BookingCalendar, almatyDayKey } from "@/components/crm/BookingCalendar";
 import { BookingDayPanel } from "@/components/crm/BookingDayPanel";
+import { CrmDrawer } from "@/components/crm/CrmDrawer";
+import { HallHeader } from "@/components/crm/HallHeader";
 
-const BIRTHDAY_PACKAGES = [
-  { name: "START", minutes: 40, price: 50000 },
-  { name: "STANDARD", minutes: 60, price: 80000 },
-  { name: "LEVEL UP", minutes: 90, price: 100000 },
-  { name: "BOSS MODE", minutes: 120, price: 120000 },
-] as const;
+const birthdayPackages = [
+  { name: "START", minutes: 40, weekday: 50000, weekend: 50000 },
+  { name: "STANDARD", minutes: 60, weekday: 80000, weekend: 80000 },
+  { name: "LEVEL UP", minutes: 90, weekday: 80000, weekend: 100000 },
+  { name: "BOSS MODE", minutes: 120, weekday: 120000, weekend: 120000 },
+];
+const teamPackages = [
+  { name: "40 мин", minutes: 40, weekday: 6000, weekend: 7000 },
+  { name: "60 мин", minutes: 60, weekday: 8000, weekend: 9000 },
+  { name: "90 мин", minutes: 90, weekday: 11000, weekend: 12000 },
+];
 
-const TEAM_PACKAGES = [
-  { name: "40 мин", minutes: 40, priceWeekday: 6000, priceWeekend: 7000 },
-  { name: "60 мин", minutes: 60, priceWeekday: 8000, priceWeekend: 9000 },
-  { name: "90 мин", minutes: 90, priceWeekday: 11000, priceWeekend: 12000 },
-] as const;
+type Room = { roomId: string; name: string; maxPlayers: number };
+type Source = { id: string; code: string; label: string };
+type Booking = React.ComponentProps<typeof BookingDayPanel>["booking"] & {
+  roomId: string | null;
+  startsAt: string;
+  endsAt: string | null;
+  contactName: string;
+  packageName: string;
+  status: string;
+  paidTenge: number;
+  prepayTenge: number;
+  contactPhone: string;
+  type: "BIRTHDAY" | "TEAMBUILDING";
+  sourceCode: string;
+  comment?: string | null;
+  createdAt: string;
+  createdByName?: string;
+  broughtByName?: string;
+};
 
-const STATUSES = ["NEW", "CONFIRMED", "ARRIVED", "COMPLETED", "CANCELLED", "NO_SHOW"] as const;
+const formatDate = (date: string, options: Intl.DateTimeFormatOptions) =>
+  new Date(date).toLocaleDateString("ru-RU", { timeZone: "Asia/Almaty", ...options });
 
-function isWeekend(isoLocal: string) {
-  if (!isoLocal) return false;
-  const d = new Date(isoLocal);
-  const day = d.getDay();
-  return day === 0 || day === 6;
+function shiftDay(day: string, amount: number) {
+  const date = new Date(`${day}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + amount);
+  return date.toISOString().slice(0, 10);
 }
 
-function birthdayAmount(packagePrice: number, people: number) {
-  return Math.round((packagePrice / 10) * people);
+function localTime(date: string | number) {
+  return new Date(new Date(date).getTime() + 5 * 3600000).toISOString().slice(0, 16);
 }
 
-function teambuildingAmount(pricePerPerson: number, people: number) {
-  return pricePerPerson * people;
+function bookingEnd(row: Booking) {
+  return row.endsAt ?? new Date(Date.parse(row.startsAt) + row.packageMinutes * 60000).toISOString();
+}
+
+function statusColor(row: Booking, now: number) {
+  const ahead = (Date.parse(row.startsAt) - now) / 60000;
+  if (["ARRIVED", "COMPLETED", "CANCELLED", "NO_SHOW"].includes(row.status) || Date.parse(bookingEnd(row)) <= now) return "past";
+  if (row.paidTenge < row.prepayTenge || row.status === "NEW") return "unpaid";
+  return ahead >= 0 && ahead <= 60 ? "soon" : "waiting";
+}
+
+function bookingTitle(row: Booking) {
+  return `${row.contactName} · ${row.type === "BIRTHDAY" ? "ДР " : "Тимбилдинг "}${row.packageName}`;
 }
 
 export default function BookingsPage() {
   const { selectedVenueId } = useCrmVenue();
-  const [rows, setRows] = useState<any[]>([]);
-  const [sources, setSources] = useState<any[]>([]);
-  const [error, setError] = useState("");
+  const { user } = useAuth();
   const today = almatyToday();
-  const [month, setMonth] = useState(today.slice(0, 7));
-  const [selectedDay, setSelectedDay] = useState(today);
-  const [dayOpen, setDayOpen] = useState<string | null>(null);
-  const [form, setForm] = useState({
-    type: "BIRTHDAY" as "BIRTHDAY" | "TEAMBUILDING",
-    startsAt: "",
-    contactName: "",
-    contactPhone: "",
-    packageName: "STANDARD",
-    packageMinutes: 60,
-    packagePrice: 80000,
-    pricePerPerson: 8000,
-    people: 10,
-    prepayTenge: 10000,
-    sourceCode: "",
-    broughtByName: "",
-  });
+  const [day, setDay] = useState(today);
+  const [now, setNow] = useState(() => Date.now());
+  const [rows, setRows] = useState<Booking[]>([]);
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [sources, setSources] = useState<Source[]>([]);
+  const [error, setError] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editor, setEditor] = useState<{ roomId: string; hour: number; row?: Booking } | null>(null);
 
-  const amount = useMemo(() => {
-    if (form.type === "BIRTHDAY") {
-      let price = form.packagePrice;
-      // Будни LEVEL UP по цене STANDARD
-      if (form.packageName === "LEVEL UP" && !isWeekend(form.startsAt)) {
-        price = BIRTHDAY_PACKAGES.find((p) => p.name === "STANDARD")?.price ?? price;
-      }
-      return birthdayAmount(price, form.people);
-    }
-    return teambuildingAmount(form.pricePerPerson, form.people);
-  }, [form]);
-
-  const remainder = Math.max(0, amount - Number(form.prepayTenge || 0));
-
-  async function load() {
-    const [{ data }, sourcesRes] = await Promise.all([
-      api.get("/bookings", {
-        params: {
-          venueId: selectedVenueId || undefined,
-          ...almatyRange(`${month}-01`, lastDayOf(month)),
-        },
-      }),
-      api.get("/sources").catch(() => ({ data: [] })),
-    ]);
+  const load = useCallback(async () => {
+    const { data } = await api.get<Booking[]>("/bookings", { params: { venueId: selectedVenueId, ...almatyRange(day, day) } });
     setRows(data);
-    setSources(sourcesRes.data ?? []);
-    if (!form.sourceCode && (sourcesRes.data?.[0]?.code || sourcesRes.data?.[0]?.id)) {
-      setForm((f) => ({ ...f, sourceCode: sourcesRes.data[0].code || sourcesRes.data[0].id }));
-    }
-  }
+    setError("");
+  }, [day, selectedVenueId]);
 
   useEffect(() => {
-    load().catch((e) => setError(e?.response?.data?.message || "Не загрузилось"));
-  }, [selectedVenueId, month]);
-
-  const counts = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const row of rows) {
-      if (row.status === "CANCELLED" || row.status === "NO_SHOW") continue;
-      const key = almatyDayKey(row.startsAt);
-      map[key] = (map[key] ?? 0) + 1;
+    let current = true;
+    setRows([]);
+    if (selectedVenueId) {
+      api.get<Booking[]>("/bookings", { params: { venueId: selectedVenueId, ...almatyRange(day, day) } })
+        .then(({ data }) => { if (current) { setRows(data); setError(""); } })
+        .catch((e) => { if (current) setError(readApiUserError(e, "Брони не загрузились")); });
     }
-    return map;
-  }, [rows]);
-  const dayRows = rows.filter((row) => almatyDayKey(row.startsAt) === selectedDay);
+    return () => { current = false; };
+  }, [day, selectedVenueId]);
 
-  // С главной «Новая бронь» → /bookings?new=1: сразу к полю даты
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("new") !== "1") return;
-    const field = document.getElementById("booking-starts-at") as HTMLInputElement | null;
-    field?.scrollIntoView({ behavior: "smooth", block: "center" });
-    field?.focus();
+    let current = true;
+    setRooms([]);
+    setSelectedId(null);
+    if (selectedVenueId) api.get<Room[]>("/live", { params: { venueId: selectedVenueId } })
+      .then(({ data }) => { if (current) setRooms(data); })
+      .catch((e) => { if (current) setError(readApiUserError(e, "Комнаты не загрузились")); });
+    return () => { current = false; };
+  }, [selectedVenueId]);
+
+  useEffect(() => {
+    api.get<Source[]>("/sources").then(({ data }) => setSources(data)).catch(() => {});
+    const timer = window.setInterval(() => setNow(Date.now()), 30000);
+    return () => window.clearInterval(timer);
   }, []);
 
-  function pickBirthdayPackage(name: string) {
-    const pkg = BIRTHDAY_PACKAGES.find((p) => p.name === name);
-    if (!pkg) return;
-    setForm((f) => ({
-      ...f,
-      packageName: pkg.name,
-      packageMinutes: pkg.minutes,
-      packagePrice: pkg.price,
-    }));
-  }
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("new") !== "1") return;
+    setEditor({ roomId: "", hour: 16 });
+    url.searchParams.delete("new");
+    window.history.replaceState(null, "", url);
+  }, []);
 
-  function pickTeamPackage(name: string) {
-    const pkg = TEAM_PACKAGES.find((p) => p.name === name);
-    if (!pkg) return;
-    const weekend = isWeekend(form.startsAt);
-    setForm((f) => ({
-      ...f,
-      packageName: pkg.name,
-      packageMinutes: pkg.minutes,
-      pricePerPerson: weekend ? pkg.priceWeekend : pkg.priceWeekday,
-      packagePrice: weekend ? pkg.priceWeekend : pkg.priceWeekday,
-    }));
-  }
-
-  async function createBooking() {
-    setError("");
-    try {
-      await api.post("/bookings", {
-        venueId: selectedVenueId,
-        type: form.type,
-        startsAt: form.startsAt,
-        contactName: form.contactName,
-        contactPhone: form.contactPhone,
-        packageName: form.packageName,
-        packageMinutes: form.packageMinutes,
-        packagePrice: form.type === "BIRTHDAY" ? form.packagePrice : form.pricePerPerson,
-        pricePerPerson: form.type === "TEAMBUILDING" ? form.pricePerPerson : undefined,
-        people: form.people,
-        prepayTenge: Number(form.prepayTenge) || 0,
-        sourceCode: form.sourceCode,
-        comment: form.broughtByName ? `Кто привёл: ${form.broughtByName}` : undefined,
-      });
-      const day = form.startsAt.slice(0, 10);
-      if (day) {
-        setSelectedDay(day);
-        if (day.slice(0, 7) !== month) {
-          setMonth(day.slice(0, 7));
-          return;
-        }
-      }
-      await load();
-    } catch (e: any) {
-      setError(e?.response?.data?.message || "Не создано");
-    }
-  }
-
-  async function setStatus(id: string, status: string) {
-    setError("");
-    try {
-      await api.post(`/bookings/${id}/status`, { status });
-      await load();
-    } catch (e: any) {
-      setError(e?.response?.data?.message || "Статус не обновлён");
-    }
-  }
+  const active = rows.find((row) => row.id === selectedId);
+  const dayStart = Date.parse(`${day}T00:00:00+05:00`);
+  const toHour = (date: string | number) => (new Date(date).getTime() - dayStart) / 3600000;
+  const first = Math.min(10, ...rows.map((r) => Math.max(0, Math.floor(toHour(r.startsAt)))));
+  const last = Math.max(23, ...rows.map((r) => Math.min(24, Math.ceil(toHour(bookingEnd(r))))));
+  const hours = Array.from({ length: last - first }, (_, i) => first + i);
+  const percent = (hour: number) => `${((hour - first) / hours.length) * 100}%`;
+  const nowHour = toHour(now);
+  const lanes = rows.some((r) => !rooms.some((room) => room.roomId === r.roomId))
+    ? [...rooms, { roomId: "", name: "Без комнаты", maxPlayers: 0 }]
+    : rooms;
 
   return (
-    <div className="space-y-4 text-text-primary">
-      <h1 className="text-2xl font-bold">Бронирования</h1>
-      {error ? <p className="text-sm text-red-400">{String(error)}</p> : null}
-
-      <div className="grid gap-3 rounded-xl bg-bg-secondary p-4">
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => setForm({ ...form, type: "BIRTHDAY", packageName: "STANDARD", packageMinutes: 60, packagePrice: 80000 })}
-            className={`min-h-11 rounded-xl px-3 ${form.type === "BIRTHDAY" ? "bg-cyan text-black" : "bg-bg-card"}`}
-          >
-            День рождения
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setForm({
-                ...form,
-                type: "TEAMBUILDING",
-                packageName: "60 мин",
-                packageMinutes: 60,
-                pricePerPerson: 8000,
-                packagePrice: 8000,
-              });
-            }}
-            className={`min-h-11 rounded-xl px-3 ${form.type === "TEAMBUILDING" ? "bg-cyan text-black" : "bg-bg-card"}`}
-          >
-            Тимбилдинг
-          </button>
+    <>
+      <HallHeader subtitle="Брони по комнатам" action={<button type="button" className="crm-room-action" disabled={!selectedVenueId} onClick={() => setEditor({ roomId: "", hour: 16 })}><Plus size={16} />Новая бронь</button>} />
+      <div className="crm-hall-content">
+        <div className="crm-cash-chips crm-booking-dates">
+          {Array.from({ length: 6 }, (_, i) => shiftDay(today, i)).map((date, i) => (
+            <button type="button" key={date} aria-pressed={day === date} onClick={() => setDay(date)}>
+              {day === date && <Check size={14} />}{i === 0 ? "Сегодня" : i === 1 ? "Завтра" : formatDate(`${date}T12:00:00Z`, { weekday: "short", day: "numeric", month: "short" })}
+            </button>
+          ))}
+          <label className="crm-booking-date-picker">Выбрать дату <input type="date" aria-label="Выбрать дату" value={day} onChange={(e) => { if (e.target.value) setDay(e.target.value); }} /></label>
         </div>
-
-        <p className="text-xs uppercase tracking-wide text-text-muted">Пакет</p>
-        <div className="flex flex-wrap gap-2">
-          {form.type === "BIRTHDAY"
-            ? BIRTHDAY_PACKAGES.map((pkg) => (
-                <button
-                  key={pkg.name}
-                  type="button"
-                  onClick={() => pickBirthdayPackage(pkg.name)}
-                  className={`min-h-11 rounded-xl px-3 text-sm ${form.packageName === pkg.name ? "bg-cyan text-black" : "bg-bg-card"}`}
-                >
-                  {pkg.name} {pkg.minutes} · {pkg.price.toLocaleString("ru-KZ")} ₸
-                </button>
-              ))
-            : TEAM_PACKAGES.map((pkg) => (
-                <button
-                  key={pkg.name}
-                  type="button"
-                  onClick={() => pickTeamPackage(pkg.name)}
-                  className={`min-h-11 rounded-xl px-3 text-sm ${form.packageName === pkg.name ? "bg-cyan text-black" : "bg-bg-card"}`}
-                >
-                  {pkg.name}
-                </button>
-              ))}
+        <div className="crm-booking-legend" aria-label="Статусы брони">
+          <span className="crm-status" data-color="cyan">Скоро · ожидаем</span>
+          <span className="crm-status" data-color="blue">Ожидаем</span>
+          <span className="crm-status" data-color="amber">Нет предоплаты</span>
+          <span className="crm-status">Прошла</span>
+          <span>▢ Свободно — нажмите, чтобы забронировать</span>
         </div>
-
-        <div className="grid gap-2 md:grid-cols-2">
-          <label className="text-sm">
-            День и время
-            <input
-              id="booking-starts-at"
-              type="datetime-local"
-              value={form.startsAt}
-              onChange={(e) => setForm({ ...form, startsAt: e.target.value })}
-              className="mt-1 min-h-12 w-full rounded-xl bg-bg-card px-3 text-base"
-            />
-          </label>
-          <label className="text-sm">
-            Контакт
-            <input
-              value={form.contactName}
-              onChange={(e) => setForm({ ...form, contactName: e.target.value })}
-              className="mt-1 min-h-12 w-full rounded-xl bg-bg-card px-3 text-base"
-            />
-          </label>
-          <label className="text-sm">
-            Телефон
-            <input
-              inputMode="tel"
-              value={form.contactPhone}
-              onChange={(e) => setForm({ ...form, contactPhone: e.target.value })}
-              className="mt-1 min-h-12 w-full rounded-xl bg-bg-card px-3 text-base"
-            />
-          </label>
-          <label className="text-sm">
-            Откуда узнали
-            <select
-              value={form.sourceCode}
-              onChange={(e) => setForm({ ...form, sourceCode: e.target.value })}
-              className="mt-1 min-h-12 w-full rounded-xl bg-bg-card px-3 text-base"
-            >
-              <option value="">Выберите</option>
-              {sources.map((s) => (
-                <option key={s.id || s.code} value={s.code || s.id}>
-                  {s.label || s.name || s.code}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="text-sm">
-            Кто привёл
-            <input
-              value={form.broughtByName}
-              onChange={(e) => setForm({ ...form, broughtByName: e.target.value })}
-              className="mt-1 min-h-12 w-full rounded-xl bg-bg-card px-3 text-base"
-            />
-          </label>
-          <div className="text-sm">
-            Сколько человек
-            <div className="mt-1 flex items-center gap-2">
-              <button
-                type="button"
-                className="flex h-12 w-12 items-center justify-center rounded-xl bg-bg-card"
-                onClick={() => setForm({ ...form, people: Math.max(6, form.people - 1) })}
-              >
-                −
-              </button>
-              <span className="min-w-10 text-center text-lg font-semibold tabular-nums">{form.people}</span>
-              <button
-                type="button"
-                className="flex h-12 w-12 items-center justify-center rounded-xl bg-bg-card"
-                onClick={() =>
-                  setForm({
-                    ...form,
-                    people: Math.min(form.type === "TEAMBUILDING" ? 20 : 40, form.people + 1),
-                  })
-                }
-              >
-                +
-              </button>
+        {error && <p className="text-danger" role="alert">{error}</p>}
+        <div className="crm-booking-scroll">
+          <div className="crm-booking-timeline">
+            <div className="crm-booking-lane crm-booking-hours">
+              <div>Комната</div>
+              <div className="crm-booking-track" style={{ gridTemplateColumns: `repeat(${hours.length}, minmax(0, 1fr))` }}>
+                {hours.map((hour) => <span key={hour}>{String(hour).padStart(2, "0")}:00</span>)}
+              </div>
             </div>
+            {lanes.map((room) => {
+              const bookings = rows.filter((row) => room.roomId ? row.roomId === room.roomId : !rooms.some((r) => r.roomId === row.roomId));
+              return (
+                <div className="crm-booking-lane" key={room.roomId}>
+                  <div><p>{room.name}</p>{room.maxPlayers > 0 && <small>до {room.maxPlayers} игроков</small>}</div>
+                  <div className="crm-booking-track" style={{ gridTemplateColumns: `repeat(${hours.length}, minmax(0, 1fr))` }}>
+                    {hours.map((hour) => {
+                      const available = room.roomId && hour >= Math.ceil(nowHour) && !bookings.some((row) => !["CANCELLED", "NO_SHOW"].includes(row.status) && toHour(row.startsAt) < hour + 1 && toHour(bookingEnd(row)) > hour);
+                      return <div className="crm-booking-slot" key={hour}>{available && <button type="button" aria-label={`Новая бронь · ${room.name} · ${hour}:00`} onClick={() => setEditor({ roomId: room.roomId, hour })}><Plus size={16} /></button>}</div>;
+                    })}
+                    {bookings.filter((row) => !["CANCELLED", "NO_SHOW"].includes(row.status)).map((row) => (
+                      <button type="button" key={row.id} className="crm-booking-block" data-status={statusColor(row, now)} title={bookingTitle(row)} onClick={() => setSelectedId(row.id)} style={{ left: percent(Math.max(first, toHour(row.startsAt))), right: `calc(100% - ${percent(Math.min(last, toHour(bookingEnd(row))))})` }}>
+                        <small>{localTime(row.startsAt).slice(11)}–{localTime(bookingEnd(row)).slice(11)}</small>
+                        <strong>{bookingTitle(row)}</strong>
+                        <small>{row.people} чел. · {row.status === "COMPLETED" ? "Закрыта" : `остаток ${formatTenge(Math.max(0, row.amountTenge - row.paidTenge))}`}</small>
+                      </button>
+                    ))}
+                    {day === today && nowHour >= first && nowHour < last && <span className="crm-booking-now" style={{ left: percent(nowHour) }}>{room === lanes[0] && <b>{localTime(now).slice(11)}</b>}</span>}
+                  </div>
+                </div>
+              );
+            })}
+            {lanes.length === 0 && <p className="p-5 text-text-secondary">Комнат нет</p>}
           </div>
-          <label className="text-sm">
-            Предоплата (по умолчанию 10 000 ₸)
-            <input
-              inputMode="numeric"
-              value={form.prepayTenge}
-              onChange={(e) => setForm({ ...form, prepayTenge: Number(e.target.value) })}
-              className="mt-1 min-h-12 w-full rounded-xl bg-bg-card px-3 text-base"
-            />
-          </label>
         </div>
-
-        <div className="rounded-xl bg-bg-card p-3 text-sm">
-          <p className="text-lg font-bold tabular-nums">{amount.toLocaleString("ru-KZ")} ₸</p>
-          <p className="text-text-secondary">
-            Предоплата {Number(form.prepayTenge || 0).toLocaleString("ru-KZ")} ₸ · остаток {remainder.toLocaleString("ru-KZ")} ₸
-          </p>
-          <p className="mt-1 text-xs text-text-muted">Цена фиксируется при создании брони</p>
-        </div>
-
-        <button type="button" onClick={createBooking} className="min-h-12 rounded-xl bg-cyan font-semibold text-black">
-          Создать бронь
-        </button>
+        {rows.some((row) => ["CANCELLED", "NO_SHOW"].includes(row.status)) && <details><summary className="cursor-pointer text-text-secondary">Отменённые брони</summary>
+          {rows.filter((row) => ["CANCELLED", "NO_SHOW"].includes(row.status)).map((row) => <button key={row.id} type="button" className="crm-cash-outline m-1" onClick={() => setSelectedId(row.id)}>{bookingTitle(row)}</button>)}
+        </details>}
       </div>
-
-      <BookingCalendar
-        month={month}
-        selectedDay={selectedDay}
-        today={today}
-        counts={counts}
-        onMonthChange={(next) => {
-          setMonth(next);
-          setSelectedDay(next === today.slice(0, 7) ? today : `${next}-01`);
-        }}
-        onSelectDay={setSelectedDay}
-      />
-
-      <h2 className="text-lg font-semibold">
-        Брони на {new Date(`${selectedDay}T12:00:00Z`).toLocaleDateString("ru-RU", { day: "numeric", month: "long", timeZone: "UTC" })}
-      </h2>
-      {dayRows.length === 0 ? <p className="text-sm text-text-secondary">Броней нет</p> : null}
-      <div className="space-y-2">
-        {dayRows.map((row) => (
-          <article key={row.id} className="rounded-xl bg-bg-secondary p-3 text-sm">
-            <p className="font-semibold">
-              {row.type === "BIRTHDAY" ? "ДР" : "Тимбилдинг"} · {row.contactName} · {bookingStatusLabel(row.status)}
-            </p>
-            <p>
-              {new Date(row.startsAt).toLocaleString("ru-RU", { timeZone: "Asia/Almaty" })} · {row.people} чел · пакет {row.packageName} ·{" "}
-              {row.amountTenge?.toLocaleString("ru-KZ")} ₸
-            </p>
-            <p>
-              Оплачено {formatTenge(row.paidTenge ?? 0)} из {formatTenge(row.amountTenge)} · остаток{" "}
-              {formatTenge(Math.max(0, row.amountTenge - (row.paidTenge ?? 0)))}
-            </p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {STATUSES.map((status) => (
-                <button
-                  key={status}
-                  type="button"
-                  onClick={() => setStatus(row.id, status)}
-                  className={`min-h-10 rounded-lg px-2 text-xs ${row.status === status ? "bg-cyan text-black" : "bg-bg-card"}`}
-                >
-                  {bookingStatusLabel(status)}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => setDayOpen(dayOpen === row.id ? null : row.id)}
-                className={`min-h-10 rounded-lg px-2 text-xs ${dayOpen === row.id ? "bg-amber-400 text-black" : "bg-bg-card"}`}
-              >
-                День праздника
-              </button>
-            </div>
-            {dayOpen === row.id ? <BookingDayPanel booking={row} onChanged={() => void load()} /> : null}
-          </article>
-        ))}
-      </div>
-    </div>
+      {active && !editor && <BookingDetail row={active} room={rooms.find((room) => room.roomId === active.roomId)?.name} source={sources.find((source) => source.code === active.sourceCode)?.label} now={now} isOwner={user?.role === "ADMIN"} onClose={() => setSelectedId(null)} onEdit={() => setEditor({ hour: 16, roomId: active.roomId ?? "", row: active })} onChanged={load} />}
+      {editor && <BookingEditor venueId={selectedVenueId} day={day} rooms={rooms} sources={sources} initial={editor} creator={user?.name || user?.nickname} onClose={() => setEditor(null)} onSaved={async (nextDay) => {
+        setEditor(null);
+        if (nextDay !== day) { setSelectedId(null); setDay(nextDay); }
+        else await load().catch((e) => setError(readApiUserError(e, "Брони не обновились")));
+      }} />}
+    </>
   );
 }
 
-function lastDayOf(month: string) {
-  const [y, m] = month.split("-").map(Number);
-  return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0")}`;
+function BookingDetail({ row, room, source, now, isOwner, onClose, onEdit, onChanged }: {
+  row: Booking; room?: string; source?: string; now: number; isOwner: boolean;
+  onClose: () => void; onEdit: () => void; onChanged: () => Promise<void>;
+}) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const due = Math.max(0, row.amountTenge - row.paidTenge);
+  const closed = ["CANCELLED", "NO_SHOW", "COMPLETED"].includes(row.status);
+  const tone = statusColor(row, now);
+  async function setStatus(status: string) {
+    setBusy(true);
+    setError("");
+    try { await api.post(`/bookings/${row.id}/status`, { status }); await onChanged(); }
+    catch (e) { setError(readApiUserError(e, "Статус не обновился")); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <CrmDrawer title="Бронь" onClose={onClose} actions={!closed && <button type="button" className="crm-cash-outline" onClick={onEdit}><Pencil size={16} />Изменить</button>} footer={!closed && <>
+      {due > 0 && <Link className="crm-cash-outline" href={`/cash?booking=${row.id}`}>{row.paidTenge < row.prepayTenge ? "Принять предоплату" : "Принять доплату"}</Link>}
+      <button type="button" className="crm-cash-cta" disabled={busy} onClick={() => void setStatus(row.status === "ARRIVED" ? "COMPLETED" : "ARRIVED")}>{row.status === "ARRIVED" ? "Завершить бронь" : "Гости пришли"}</button>
+    </>}>
+      <div className="crm-drawer-stack">
+        <div className="crm-drawer-card flex min-h-28 flex-wrap items-center justify-between gap-3">
+          <div><p>{bookingTitle(row)}</p><small>{formatDate(row.startsAt, { day: "numeric", month: "long" })} · {localTime(row.startsAt).slice(11)}–{localTime(bookingEnd(row)).slice(11)} · {room || "Без комнаты"}</small></div>
+          <span className="crm-status" data-color={tone === "soon" ? "cyan" : tone === "unpaid" ? "amber" : "blue"}>{tone === "soon" ? `Через ${Math.ceil((Date.parse(row.startsAt) - now) / 60000)} мин` : bookingStatusLabel(row.status)}</span>
+        </div>
+        <section>
+          <h3 className="crm-field-heading">Детали</h3>
+          <Detail label="Гостей" value={row.people} />
+          <Detail label="Телефон" value={<a className="inline-flex items-center gap-4" href={`tel:${row.contactPhone}`}>{row.contactPhone}<Phone size={17} className="text-cyan" /></a>} />
+          <Detail label="Откуда узнали" value={source || row.sourceCode || "—"} />
+          <Detail label="Кто привёл" value={row.broughtByName || "—"} />
+          <Detail label="Пакет" value={`${row.packageName} · ${row.packageMinutes} мин игры`} />
+        </section>
+        <section>
+          <h3 className="crm-field-heading">Оплата</h3>
+          <Detail label={`${row.packageName} · ${row.people} гостей`} value={formatTenge(row.amountTenge)} />
+          <Detail label="Предоплата по брони" value={formatTenge(row.prepayTenge)} />
+          <Detail label="Оплачено через кассу" value={formatTenge(row.paidTenge)} />
+          <Detail label="Остаток к оплате" value={<b>{formatTenge(due)}</b>} />
+          <small className="px-4">Цена зафиксирована при создании брони</small>
+        </section>
+        {row.comment && <section><h3 className="crm-field-heading">Комментарий</h3><p className="px-4">{row.comment}</p></section>}
+        <section><h3 className="crm-field-heading">История</h3><div className="px-4">Создана{row.createdByName && ` · ${row.createdByName}`}<small>{formatDate(row.createdAt, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })}</small></div></section>
+        <details><summary className="crm-field-heading cursor-pointer">День праздника · участники и начисления</summary><BookingDayPanel booking={row} onChanged={() => { void onChanged().catch((e) => setError(readApiUserError(e, "Брони не обновились"))); }} /></details>
+        {!closed && isOwner && <div className="flex flex-wrap gap-2">
+          {row.status === "NEW" && <button type="button" className="crm-cash-outline" disabled={busy} onClick={() => void setStatus("CONFIRMED")}>Подтвердить</button>}
+          <button type="button" className="crm-cash-outline" disabled={busy} onClick={() => { if (window.confirm("Отменить бронь?")) void setStatus("CANCELLED"); }}>Отменить бронь</button>
+          <button type="button" className="crm-cash-outline" disabled={busy} onClick={() => { if (window.confirm("Отметить неявку?")) void setStatus("NO_SHOW"); }}>Не пришли</button>
+        </div>}
+        {error && <p className="text-danger" role="alert">{error}</p>}
+      </div>
+    </CrmDrawer>
+  );
+}
+
+function Detail({ label, value }: { label: string; value: React.ReactNode }) {
+  return <div className="crm-drawer-row"><span>{label}</span><span>{value}</span></div>;
+}
+
+function BookingEditor({ venueId, day, rooms, sources, initial, creator, onClose, onSaved }: {
+  venueId: string | null; day: string; rooms: Room[]; sources: Source[]; initial: { roomId: string; hour: number; row?: Booking }; creator?: string; onClose: () => void; onSaved: (day: string) => Promise<void>;
+}) {
+  const editing = initial.row;
+  const [type, setType] = useState<"BIRTHDAY" | "TEAMBUILDING">("BIRTHDAY");
+  const [packageName, setPackageName] = useState("STANDARD");
+  const [date, setDate] = useState(editing ? localTime(editing.startsAt).slice(0, 10) : day);
+  const time = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
+  const [start, setStart] = useState(editing ? localTime(editing.startsAt).slice(11) : time(initial.hour));
+  const [end, setEnd] = useState(editing ? localTime(bookingEnd(editing)).slice(11) : time(Math.min(initial.hour + 3, 23)));
+  const [room, setRoom] = useState(initial.roomId);
+  const [contactName, setContactName] = useState("");
+  const [contactPhone, setContactPhone] = useState("");
+  const [people, setPeople] = useState(10);
+  const [source, setSource] = useState("");
+  const [prepay, setPrepay] = useState(10000);
+  const [comment, setComment] = useState(editing?.comment ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const packages = type === "BIRTHDAY" ? birthdayPackages : teamPackages;
+  const pack = packages.find((item) => item.name === packageName) ?? packages[1];
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+  const price = weekday === 0 || weekday === 6 ? pack.weekend : pack.weekday;
+  const perPerson = type === "BIRTHDAY" ? price / 10 : price;
+  const total = perPerson * people;
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!venueId || busy) return;
+    setError("");
+    if (end === start) return setError("Время окончания должно отличаться от начала");
+    setBusy(true);
+    const startsAt = `${date}T${start}`;
+    const nextDay = end <= start ? shiftDay(date, 1) : date;
+    const endsAt = `${nextDay}T${end}`;
+    try {
+      const schedule = { startsAt, endsAt, roomId: room || undefined, comment: comment.trim() };
+      if (editing) await api.patch(`/bookings/${editing.id}/schedule`, schedule);
+      else await api.post("/bookings", {
+        ...schedule, venueId, type, packageName: pack.name, packageMinutes: pack.minutes, packagePrice: price,
+        ...(type === "TEAMBUILDING" ? { pricePerPerson: price } : {}),
+        contactName: contactName.trim(), contactPhone: contactPhone.trim(), people, sourceCode: source || sources[0]?.code, prepayTenge: prepay,
+      });
+      await onSaved(date);
+    } catch (e) { setError(readApiUserError(e, "Бронь не сохранена")); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <CrmDrawer title={editing ? "Изменить бронь" : "Новая бронь"} onClose={onClose} footer={<button form="crm-booking-editor" type="submit" className="crm-cash-cta" disabled={busy}>{busy ? "Сохраняем…" : editing ? "Сохранить" : "＋ Создать бронь"}</button>}>
+      <form id="crm-booking-editor" className="crm-drawer-stack" onSubmit={submit}>
+        {!editing && <>
+          <section><h3 className="crm-field-heading">Что празднуем</h3><div className="crm-cash-chips">
+            {(["BIRTHDAY", "TEAMBUILDING"] as const).map((kind) => <button key={kind} type="button" aria-pressed={kind === type} onClick={() => { setType(kind); setPackageName(kind === "BIRTHDAY" ? "STANDARD" : "60 мин"); }}>{kind === type && <Check size={14} />}{kind === "BIRTHDAY" ? "День рождения" : "Тимбилдинг"}</button>)}
+          </div></section>
+          <section><h3 className="crm-field-heading">Пакет</h3><div className="crm-cash-chips">
+            {packages.map((item) => <button key={item.name} type="button" aria-pressed={item.name === pack.name} onClick={() => setPackageName(item.name)}>{item.name === pack.name && <Check size={14} />}{item.name}{type === "BIRTHDAY" && ` · ${item.minutes} мин`}</button>)}
+          </div></section>
+        </>}
+        <section>
+          <h3 className="crm-field-heading">Когда и где</h3>
+          <div className="crm-form-columns">
+            <label className="crm-form-field"><span>День</span><input type="date" required value={date} onChange={(e) => setDate(e.target.value)} /></label>
+            <div className="crm-form-columns">
+              <label className="crm-form-field"><span>Начало</span><input type="time" required value={start} onChange={(e) => setStart(e.target.value)} /></label>
+              <label className="crm-form-field"><span>Окончание</span><input type="time" required value={end} onChange={(e) => setEnd(e.target.value)} /></label>
+            </div>
+          </div>
+          <label className="crm-form-field"><span>Комната</span><select value={room} onChange={(e) => setRoom(e.target.value)}><option value="">Без комнаты</option>{rooms.map((r) => <option key={r.roomId} value={r.roomId}>{r.name}</option>)}</select></label>
+        </section>
+        {!editing && <>
+          <section>
+            <h3 className="crm-field-heading">Контакт</h3>
+            <div className="crm-form-columns">
+              <label className="crm-form-field"><span>Имя</span><input required value={contactName} onChange={(e) => setContactName(e.target.value)} /></label>
+              <label className="crm-form-field"><span>Телефон</span><input required type="tel" value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} /></label>
+              <label className="crm-form-field"><span>Сколько человек</span><input required type="number" min={6} max={type === "TEAMBUILDING" ? 20 : undefined} value={people || ""} onChange={(e) => setPeople(Number(e.target.value))} /></label>
+              <label className="crm-form-field"><span>Откуда узнали</span><select required value={source || sources[0]?.code || ""} onChange={(e) => setSource(e.target.value)}><option value="">Выберите</option>{sources.map((s) => <option key={s.id} value={s.code}>{s.label}</option>)}</select></label>
+            </div>
+            {creator && <label className="crm-form-field"><span>Кто привёл</span><input readOnly value={creator} /></label>}
+          </section>
+          <section>
+            <h3 className="crm-field-heading">Оплата</h3>
+            <label className="crm-form-field"><span>Предоплата, ₸</span><input type="number" min={0} max={total} value={prepay} onChange={(e) => setPrepay(Number(e.target.value))} /><small>По умолчанию 10 000 ₸</small></label>
+            <div className="crm-drawer-card">
+              <Detail label={`${pack.name} · ${formatTenge(perPerson)} × ${people} гостей`} value={formatTenge(total)} />
+              <Detail label="Предоплата" value={formatTenge(prepay)} />
+              <Detail label="Остаток в день праздника" value={<b>{formatTenge(Math.max(0, total - prepay))}</b>} />
+              <small className="mt-2 px-4">Цена фиксируется при создании брони</small>
+            </div>
+          </section>
+        </>}
+        <section><h3 className="crm-field-heading">Комментарий</h3><label className="crm-form-field"><span>Комментарий</span><input value={comment} onChange={(e) => setComment(e.target.value)} /></label></section>
+        {error && <p className="text-danger" role="alert">{error}</p>}
+      </form>
+    </CrmDrawer>
+  );
 }

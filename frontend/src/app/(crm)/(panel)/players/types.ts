@@ -1,4 +1,4 @@
-export type Segment = "GOLD" | "SILVER" | "BRONZE";
+export type Segment = "GOLD" | "SILVER" | "BRONZE" | "PLATINUM" | "LEGEND";
 export type VisitStatus = "Новый" | "Постоянный" | "Нечастый" | "Неактивный";
 
 export interface Player {
@@ -11,5 +11,9 @@ export interface Player {
   status: VisitStatus;
   sessionsCount: number;
   balanceMinutes: number;
+  paidMinutes?: number;
+  paidExpiresAt?: string;
+  bonusMinutes?: number;
+  legacyMinutes?: number;
   segment: Segment;
 }

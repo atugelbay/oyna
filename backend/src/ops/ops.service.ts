@@ -38,6 +38,8 @@ export class OpsService {
     venueId: string;
     type: 'BIRTHDAY' | 'TEAMBUILDING';
     startsAt: string;
+    endsAt?: string;
+    roomId?: string;
     contactName: string;
     contactPhone: string;
     packageName: string;
@@ -60,48 +62,105 @@ export class OpsService {
       input.type === 'BIRTHDAY'
         ? birthdayAmount(input.packagePrice, input.people)
         : teambuildingAmount(input.pricePerPerson ?? input.packagePrice, input.people);
-    const starts = parseAlmatyInput(input.startsAt);
-    const near = await this.prisma.booking.findFirst({
+    const { startsAt, endsAt } = this.bookingTimes(input.startsAt, input.endsAt);
+    if (input.roomId && !endsAt) throw new BadRequestException('Укажите время окончания брони');
+    const near = input.roomId ? null : await this.prisma.booking.findFirst({
       where: {
         venueId: input.venueId,
         status: { notIn: ['CANCELLED', 'NO_SHOW'] },
-        startsAt: { gte: new Date(starts.getTime() - 2 * 3600000), lte: new Date(starts.getTime() + 2 * 3600000) },
+        startsAt: { gte: new Date(startsAt.getTime() - 2 * 3600000), lte: new Date(startsAt.getTime() + 2 * 3600000) },
       },
     });
-    const booking = await this.prisma.booking.create({
-      data: {
-        venueId: input.venueId,
-        type: input.type,
-        startsAt: starts,
-        contactName: input.contactName,
-        contactPhone: input.contactPhone,
-        packageName: input.packageName,
-        packageMinutes: input.packageMinutes,
-        priceLocked: input.type === 'BIRTHDAY' ? input.packagePrice : input.pricePerPerson ?? input.packagePrice,
-        people: input.people,
-        amountTenge: amount,
-        prepayTenge: input.prepayTenge ?? 0,
-        broughtById: input.broughtById || input.actorId,
-        sourceCode: input.sourceCode,
-        comment: input.comment,
-        createdById: input.actorId,
-        status: (input.prepayTenge ?? 0) > 0 ? 'CONFIRMED' : 'NEW',
-      },
+    const booking = await this.prisma.$transaction(async (tx) => {
+      if (input.roomId && endsAt) await this.checkBookingSlot(tx, input.venueId, input.roomId, startsAt, endsAt);
+      return tx.booking.create({
+        data: {
+          venueId: input.venueId,
+          type: input.type,
+          startsAt,
+          endsAt,
+          roomId: input.roomId || null,
+          contactName: input.contactName,
+          contactPhone: input.contactPhone,
+          packageName: input.packageName,
+          packageMinutes: input.packageMinutes,
+          priceLocked: input.type === 'BIRTHDAY' ? input.packagePrice : input.pricePerPerson ?? input.packagePrice,
+          people: input.people,
+          amountTenge: amount,
+          prepayTenge: input.prepayTenge ?? 0,
+          broughtById: input.broughtById || input.actorId,
+          sourceCode: input.sourceCode,
+          comment: input.comment,
+          createdById: input.actorId,
+          status: 'NEW',
+        },
+      });
     });
     return { booking, overlapWarning: near ? `Рядом уже есть бронь ${near.contactName}` : null };
   }
 
+  private bookingTimes(start: string, end?: string) {
+    const startsAt = typeof start === 'string' ? parseAlmatyInput(start) : new Date(NaN);
+    const endsAt = typeof end === 'string' && end ? parseAlmatyInput(end) : null;
+    if (!Number.isFinite(startsAt.getTime()) ||
+        (endsAt && !(endsAt.getTime() > startsAt.getTime()))) {
+      throw new BadRequestException('Укажите корректное время начала и окончания брони');
+    }
+    return { startsAt, endsAt };
+  }
+
+  private async checkBookingSlot(
+    tx: Prisma.TransactionClient, venueId: string, roomId: string, startsAt: Date, endsAt: Date, excludeId?: string,
+  ) {
+    // Serialize concurrent creates and moves to the same room before checking overlap.
+    const room = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM rooms WHERE id = ${roomId} AND "venueId" = ${venueId} FOR UPDATE
+    `;
+    if (room.length === 0) throw new BadRequestException('Комната недоступна в выбранной точке');
+    const overlap = await tx.booking.findFirst({
+      where: {
+        roomId,
+        id: excludeId ? { not: excludeId } : undefined,
+        startsAt: { lt: endsAt },
+        endsAt: { gt: startsAt },
+        status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+      },
+      select: { id: true },
+    });
+    if (overlap) throw new BadRequestException('Комната уже занята в это время');
+  }
+
+  async updateBookingSchedule(id: string, input: { roomId?: string; startsAt: string; endsAt?: string; comment?: string }) {
+    const { startsAt, endsAt } = this.bookingTimes(input.startsAt, input.endsAt);
+    if (input.roomId && !endsAt) throw new BadRequestException('Укажите время окончания брони');
+    return this.prisma.$transaction(async (tx) => {
+      const booking = await tx.booking.findUnique({ where: { id }, select: { venueId: true } });
+      if (!booking) throw new NotFoundException('Бронь не найдена');
+      if (input.roomId && endsAt) await this.checkBookingSlot(tx, booking.venueId, input.roomId, startsAt, endsAt, id);
+      return tx.booking.update({
+        where: { id },
+        data: { startsAt, endsAt, roomId: input.roomId || null, comment: input.comment?.trim() || null },
+      });
+    });
+  }
+
   async listBookings(venueId: string | undefined, from?: string, to?: string) {
-    return this.prisma.booking.findMany({
+    const rows = await this.prisma.booking.findMany({
       where: {
         ...(venueId ? { venueId } : {}),
-        ...(from || to
-          ? { startsAt: { ...(from ? { gte: new Date(from) } : {}), ...(to ? { lte: new Date(to) } : {}) } }
-          : {}),
+        ...(to ? { startsAt: { lte: new Date(to) } } : {}),
+        ...(from ? { OR: [{ startsAt: { gte: new Date(from) } }, { endsAt: { gt: new Date(from) } }] } : {}),
       },
       include: { participants: true },
       orderBy: { startsAt: 'asc' },
     });
+    const ids = [...new Set(rows.flatMap((row) => [row.broughtById, row.createdById]))];
+    const employees = ids.length ? await this.prisma.user.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true, nickname: true },
+    }) : [];
+    const names = new Map(employees.map((user) => [user.id, user.name || user.nickname]));
+    return rows.map((row) => ({ ...row, broughtByName: names.get(row.broughtById), createdByName: names.get(row.createdById) }));
   }
 
   upcoming(venueId?: string) {
@@ -621,12 +680,13 @@ export class OpsService {
   async live(venueId?: string) {
     const rooms = await this.prisma.room.findMany({
       where: venueId ? { venueId } : {},
+      orderBy: { createdAt: 'asc' },
       include: {
         sessions: {
-          where: { status: 'ACTIVE' },
+          where: { status: { in: ['ACTIVE', 'PENDING'] } },
           include: { mode: true, players: { include: { user: { select: { nickname: true } } } } },
           take: 1,
-          orderBy: { startTime: 'desc' },
+          orderBy: [{ status: 'desc' }, { createdAt: 'desc' }],
         },
       },
     });
@@ -638,7 +698,10 @@ export class OpsService {
         roomId: room.id,
         name: room.name,
         offline,
-        busy: !!session,
+        busy: session?.status === 'ACTIVE',
+        maxPlayers: room.maxPlayers,
+        lastHeartbeatAt: room.lastHeartbeatAt,
+        isTournament: session?.isTournament ?? false,
         mode: session?.mode.name ?? null,
         since: session?.startTime ?? null,
         players: session?.players.map((p) => p.user.nickname) ?? [],
@@ -834,7 +897,7 @@ export class OpsService {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
     if (!user) throw new NotFoundException('Игрок не найден');
     const balance = await this.ledger.prepareBalance(userId);
-    const [sales, sessionLinks, compensations] = await Promise.all([
+    const [sales, sessionLinks, compensations, loyalty, firstVisit, lastVisit, rewards] = await Promise.all([
       this.prisma.sale.findMany({
         where: { OR: [{ userId }, { userIds: { has: userId } }] },
         include: { lines: true, payments: true },
@@ -851,6 +914,20 @@ export class OpsService {
         where: { userIds: { has: userId } },
         orderBy: { createdAt: 'desc' },
         take: 30,
+      }),
+      this.loyalty.progress(userId),
+      this.prisma.gameSession.findFirst({
+        where: { startTime: { not: null }, players: { some: { userId } } },
+        orderBy: { startTime: 'asc' }, select: { startTime: true },
+      }),
+      this.prisma.gameSession.findFirst({
+        where: { startTime: { not: null }, players: { some: { userId } } },
+        orderBy: { startTime: 'desc' }, select: { startTime: true },
+      }),
+      this.prisma.minuteGrant.findMany({
+        where: { userId, kind: MinuteKind.REWARD },
+        orderBy: { createdAt: 'desc' }, take: 30,
+        select: { id: true, createdAt: true, seconds: true, reason: true },
       }),
     ]);
     const sessionIds = sessionLinks.map((l) => l.sessionId);
@@ -874,6 +951,10 @@ export class OpsService {
       (balance.bonusMinutes ? ` + ${balance.bonusMinutes} бонусных` : '');
     return {
       balance: { ...balance, line: balanceLine },
+      loyalty,
+      firstVisit: firstVisit?.startTime,
+      lastVisit: lastVisit?.startTime,
+      rewards: rewards.map((r) => ({ id: r.id, at: r.createdAt, minutes: Math.floor(r.seconds / 60), reason: r.reason })),
       payments: sales.map((s) => {
         const players = s.userIds.length || 1;
         return {

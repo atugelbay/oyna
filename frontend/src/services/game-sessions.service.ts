@@ -43,7 +43,7 @@ export const gameSessionsService = {
 
   async end(
     sessionId: string,
-    body: { durationSeconds: number; results: { userId: string; score: number }[] },
+    body: { durationSeconds: number; results: { userId: string; score: number }[]; operatorStopReason?: string },
   ) {
     const { data } = await api.post(`/game-sessions/${encodeURIComponent(sessionId)}/end`, body);
     return data;
