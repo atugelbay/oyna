@@ -16,7 +16,7 @@ import { CreateVenueDto } from './dto/create-venue.dto';
 import { UpdateVenueDto } from './dto/update-venue.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards';
-import { Roles } from '../common/decorators';
+import { CurrentUser, Roles } from '../common/decorators';
 
 @ApiTags('Venues')
 @Controller('venues')
@@ -24,15 +24,31 @@ export class VenuesController {
   constructor(private venuesService: VenuesService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Список всех точек' })
-  findAll() {
-    return this.venuesService.findAll();
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
+  @ApiOperation({ summary: 'Точки, доступные сотруднику' })
+  findAll(@CurrentUser('id') actorId: string, @CurrentUser('role') role: Role) {
+    return this.venuesService.findAll(role === Role.ADMIN ? undefined : actorId);
+  }
+
+  @Get('public')
+  @ApiOperation({ summary: 'Открытые точки для входа игрока' })
+  publicList() {
+    return this.venuesService.publicList();
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Детали точки с комнатами' })
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.venuesService.findOne(id);
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
+  @ApiOperation({ summary: 'Детали доступной точки с комнатами' })
+  findOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser('id') actorId: string,
+    @CurrentUser('role') role: Role,
+  ) {
+    return this.venuesService.findOne(id, role === Role.ADMIN ? undefined : actorId);
   }
 
   @Post()
@@ -47,7 +63,7 @@ export class VenuesController {
   @Patch(':id')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.ADMIN, Role.MANAGER)
+  @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Обновить точку' })
   update(
     @Param('id', ParseUUIDPipe) id: string,

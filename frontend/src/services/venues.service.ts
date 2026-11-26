@@ -9,6 +9,11 @@ export type VenuePayload = {
 };
 
 export const venuesService = {
+  async listPublic() {
+    const { data } = await api.get("/venues/public");
+    return data as { id: string; name: string }[];
+  },
+
   async list() {
     const { data } = await api.get("/venues");
     return data;

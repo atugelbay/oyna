@@ -179,7 +179,7 @@ export class OpsController {
   }
 
   @Get('finance/percents')
-  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
+  @Roles(Role.ADMIN)
   percents(@Query('venueId') venueId: string, @Query('year') year: string, @Query('month') month: string) {
     return this.ops.percents(venueId, parseInt(year, 10), parseInt(month, 10));
   }
@@ -211,8 +211,8 @@ export class OpsController {
 
   @Post('schedule/:id/arrive')
   @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
-  arrive(@Param('id') id: string) {
-    return this.ops.markArrived(id);
+  arrive(@Param('id') id: string, @CurrentUser('id') actorId: string) {
+    return this.ops.markArrived(id, actorId);
   }
 
   @Get('finance/heatmap')

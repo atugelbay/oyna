@@ -41,7 +41,7 @@ export class GameModesService {
   async create(dto: CreateGameModeDto) {
     return this.prisma.gameMode.create({
       data: dto,
-      include: { room: true },
+      include: { room: { omit: { stationApiKeyHash: true } } },
     });
   }
 
@@ -84,7 +84,7 @@ export class GameModesService {
   async findOne(id: string) {
     const mode = await this.prisma.gameMode.findUnique({
       where: { id },
-      include: { room: true },
+      include: { room: { omit: { stationApiKeyHash: true } } },
     });
     if (!mode) throw new NotFoundException('Режим не найден');
     return mode;
@@ -95,7 +95,7 @@ export class GameModesService {
     return this.prisma.gameMode.update({
       where: { id },
       data: dto,
-      include: { room: true },
+      include: { room: { omit: { stationApiKeyHash: true } } },
     });
   }
 

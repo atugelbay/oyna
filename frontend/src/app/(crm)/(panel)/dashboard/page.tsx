@@ -184,7 +184,7 @@ export default function DashboardPage() {
     );
   }
 
-  const { shift, bookings, important, numbers } = today;
+  const { bookings, important, numbers } = today;
   const sessionsByRoom = (stats?.sessionsByRoom ?? []).map((r, i) => ({ ...r, color: CHART_COLORS[i % CHART_COLORS.length] }));
   const totalChart = sessionsByRoom.reduce((s, r) => s + r.count, 0);
   const freeRooms = today.rooms.filter((r) => r.status === "FREE");
@@ -198,19 +198,6 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-4 text-text-primary">
-      {/* Состояние смены */}
-      {shift ? (
-        <div className="rounded-xl bg-white/5 px-4 py-3 text-sm text-text-secondary">
-          Смена №{shift.number} открыта · {shift.operatorName} · с {time(shift.openedAt)}
-        </div>
-      ) : (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-red-500/15 px-4 py-3">
-          <span className="font-semibold text-red-300">Смена не открыта — продажи невозможны</span>
-          <Link href="/cash" className="min-h-11 rounded-xl bg-red-500 px-4 py-2.5 text-sm font-semibold text-white">
-            Открыть смену
-          </Link>
-        </div>
-      )}
       {error ? <p className="text-sm text-danger">{error}</p> : null}
 
       {/* Быстрые кнопки */}

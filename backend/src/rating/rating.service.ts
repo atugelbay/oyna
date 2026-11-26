@@ -84,6 +84,7 @@ export class RatingService {
     venueId?: string;
     limit?: number;
     userId?: string;
+    q?: string;
   }) {
     const window = this.resolve(input);
     const room = (input.room || 'all') as RoomSlug;
@@ -116,11 +117,35 @@ export class RatingService {
     const ranked = rankRows(
       [...buckets.entries()].map(([userId, v]) => ({ userId, points: v.points, reachedAt: v.reachedAt })),
     );
-    const limit = Math.min(input.limit ?? 50, 50);
-    const items = ranked.slice(0, limit).map((row, index) => {
+    const limit = Math.max(1, Math.min(Number.isFinite(input.limit) ? input.limit! : 50, 200));
+    let place = 0;
+    const placed = ranked.map((row, index) => {
+      if (index === 0 || row.points !== ranked[index - 1].points) place = index + 1;
+      return { ...row, place };
+    });
+    const query = input.q?.trim().toLowerCase();
+    let visible = placed;
+    if (query) {
+      const digits = query.replace(/\D/g, '');
+      const isPhone = /^[+\d\s()-]+$/.test(query);
+      const phoneMatches = isPhone && (digits.length === 4 || digits.length >= 10)
+        ? await this.prisma.user.findMany({
+            where: {
+              role: 'USER',
+              deletedAt: null,
+              phone: { endsWith: digits.slice(-10) },
+            },
+            select: { id: true },
+          })
+        : [];
+      const matchedIds = new Set(phoneMatches.map(({ id }) => id));
+      visible = placed.filter(({ userId }) => matchedIds.has(userId) || buckets.get(userId)!.nick.toLowerCase().includes(query));
+    }
+
+    const items = visible.slice(0, limit).map((row) => {
       const meta = buckets.get(row.userId)!;
       return {
-        place: index + 1,
+        place: row.place,
         nick: meta.nick,
         status: meta.status,
         points: row.points,
@@ -129,10 +154,8 @@ export class RatingService {
     });
     let me: { place: number; total: number; points: number } | null = null;
     if (input.userId) {
-      const place = ranked.findIndex((r) => r.userId === input.userId);
-      if (place >= 0) {
-        me = { place: place + 1, total: ranked.length, points: ranked[place].points };
-      }
+      const row = placed.find((r) => r.userId === input.userId);
+      if (row) me = { place: row.place, total: ranked.length, points: row.points };
     }
     return {
       period: window.period,
@@ -144,6 +167,7 @@ export class RatingService {
       updatedAt: new Date().toISOString(),
       items,
       totalPlayers: ranked.length,
+      matchingPlayers: visible.length,
       me,
     };
   }

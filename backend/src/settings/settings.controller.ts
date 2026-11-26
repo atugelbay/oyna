@@ -46,14 +46,14 @@ export class SettingsController {
   }
 
   @Post('price-packages')
-  @Roles(Role.ADMIN, Role.MANAGER)
+  @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Create price package' })
   createPricePackage(@Body() dto: CreatePricePackageDto) {
     return this.settingsService.createPricePackage(dto);
   }
 
   @Patch('price-packages/:id')
-  @Roles(Role.ADMIN, Role.MANAGER)
+  @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Update price package' })
   updatePricePackage(
     @Param('id', ParseUUIDPipe) id: string,

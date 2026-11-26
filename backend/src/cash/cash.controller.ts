@@ -19,8 +19,8 @@ export class CashController {
 
   @Post('shifts/open')
   @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
-  open(@Body() dto: OpenShiftDto, @CurrentUser('id') id: string) {
-    return this.cash.openShift(dto, id);
+  open(@Body() dto: OpenShiftDto, @CurrentUser('id') id: string, @CurrentUser('role') role: Role) {
+    return this.cash.openShift(dto, id, role);
   }
 
   @Post('shifts/:id/close')
@@ -36,14 +36,22 @@ export class CashController {
 
   @Get('shifts/current')
   @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
-  current(@Query('venueId') venueId: string) {
-    return this.cash.current(venueId);
+  current(
+    @Query('venueId') venueId: string,
+    @CurrentUser('id') actorId: string,
+    @CurrentUser('role') role: Role,
+  ) {
+    return this.cash.current(venueId, actorId, role);
   }
 
   @Get('shifts/:id/report')
   @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
-  report(@Param('id') id: string) {
-    return this.cash.report(id);
+  report(
+    @Param('id') id: string,
+    @CurrentUser('id') actorId: string,
+    @CurrentUser('role') role: Role,
+  ) {
+    return this.cash.report(id, actorId, role);
   }
 
   @Get('discrepancies')
@@ -110,6 +118,10 @@ export class CashController {
     @Query('venueId') venueId: string | undefined,
     @Query('from') from: string | undefined,
     @Query('to') to: string | undefined,
+    @Query('operatorId') operatorId: string | undefined,
+    @Query('method') method: string | undefined,
+    @Query('cancelled') cancelled: string | undefined,
+    @Query('scope') scope: string | undefined,
     @Res() res: Response,
   ) {
     const sales = await this.cash.listSales({
@@ -118,6 +130,10 @@ export class CashController {
       to,
       page: 1,
       limit: 2000,
+      operatorId,
+      method,
+      cancelled,
+      scope,
       actorId,
       actorRole,
     });
@@ -152,6 +168,7 @@ export class CashController {
     @Query('from') from?: string,
     @Query('to') to?: string,
     @Query('cancelled') cancelled?: string,
+    @Query('scope') scope?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
@@ -163,6 +180,7 @@ export class CashController {
       from,
       to,
       cancelled,
+      scope,
       page: page ? parseInt(page, 10) : 1,
       limit: limit ? parseInt(limit, 10) : 50,
       actorId,
@@ -172,8 +190,13 @@ export class CashController {
 
   @Post('shifts/:id/movements')
   @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
-  move(@Param('id') id: string, @Body() dto: CashMoveDto, @CurrentUser('id') operatorId: string) {
-    return this.cash.move(id, dto, operatorId);
+  move(
+    @Param('id') id: string,
+    @Body() dto: CashMoveDto,
+    @CurrentUser('id') operatorId: string,
+    @CurrentUser('role') role: Role,
+  ) {
+    return this.cash.move(id, dto, operatorId, role);
   }
 
   @Get('catalog')

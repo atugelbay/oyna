@@ -25,30 +25,35 @@ export class GameSessionsController {
   constructor(private gameSessionsService: GameSessionsService) {}
 
   @Post('start')
+  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
   @ApiOperation({ summary: 'Создать игровую сессию (QR-сценарий)' })
   start(@Body() dto: StartSessionDto) {
     return this.gameSessionsService.startSession(dto);
   }
 
   @Post(':id/cancel-pending')
+  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
   @ApiOperation({ summary: 'Отменить сессию в ожидании (CRM)' })
   cancelPending(@Param('id', ParseUUIDPipe) id: string) {
     return this.gameSessionsService.cancelPendingSession(id);
   }
 
   @Post(':id/pause')
+  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
   @ApiOperation({ summary: 'Пауза активной сессии (CRM)' })
   pauseActive(@Param('id', ParseUUIDPipe) id: string) {
     return this.gameSessionsService.pauseActiveSession(id);
   }
 
   @Post(':id/resume')
+  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
   @ApiOperation({ summary: 'Возобновить активную сессию (CRM)' })
   resumeActive(@Param('id', ParseUUIDPipe) id: string) {
     return this.gameSessionsService.resumeActiveSession(id);
   }
 
   @Post(':id/end')
+  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
   @ApiOperation({ summary: 'Завершить сессию с результатами' })
   end(
     @Param('id', ParseUUIDPipe) id: string,

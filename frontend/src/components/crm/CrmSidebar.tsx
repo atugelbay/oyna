@@ -1,91 +1,58 @@
 "use client";
 
 import Link from "next/link";
-import Image from "next/image";
 import { usePathname } from "next/navigation";
+import AssessmentOutlined from "@mui/icons-material/AssessmentOutlined";
+import BadgeOutlined from "@mui/icons-material/BadgeOutlined";
+import EmojiEventsOutlined from "@mui/icons-material/EmojiEventsOutlined";
+import GroupOutlined from "@mui/icons-material/GroupOutlined";
+import HomeOutlined from "@mui/icons-material/HomeOutlined";
+import LeaderboardOutlined from "@mui/icons-material/LeaderboardOutlined";
+import ReceiptLongOutlined from "@mui/icons-material/ReceiptLongOutlined";
+import SettingsOutlined from "@mui/icons-material/SettingsOutlined";
+import SportsEsportsOutlined from "@mui/icons-material/SportsEsportsOutlined";
+import { useAuth } from "@/lib/auth-context";
 import { useCrmSidebarLayout } from "@/lib/crm-sidebar-layout-context";
 
 const NAV_ITEMS = [
-  { href: "/dashboard", label: "Главная", icon: "/icons/navbar/home.png", match: ["/dashboard"] },
-  { href: "/players", label: "Игроки", icon: "/icons/navbar/players.png", match: ["/players"] },
-  {
-    href: "/live",
-    label: "Зал",
-    icon: "/icons/navbar/rooms.png",
-    match: ["/live", "/rooms", "/sessions-log", "/bookings"],
-  },
-  {
-    href: "/cash",
-    label: "Касса",
-    icon: "/icons/navbar/stats.png",
-    match: ["/cash", "/payments", "/finance", "/stats", "/certificates", "/sources"],
-  },
-  {
-    href: "/tournaments",
-    label: "События",
-    icon: "/icons/navbar/tournaments.png",
-    match: ["/month-tournament", "/tournaments", "/promos", "/results"],
-  },
-  {
-    href: "/team",
-    label: "Команда",
-    icon: "/icons/navbar/players.png",
-    match: ["/team", "/schedule", "/operators"],
-  },
+  { href: "/dashboard", label: "Главная", icon: HomeOutlined, match: ["/dashboard"] },
+  { href: "/players", label: "Игроки", icon: GroupOutlined, match: ["/players"] },
+  { href: "/live", label: "Зал", icon: SportsEsportsOutlined, match: ["/live", "/sessions-log", "/bookings"] },
+  { href: "/cash", label: "Касса", icon: ReceiptLongOutlined, match: ["/cash", "/payments", "/certificates"] },
+  { href: "/finance", label: "Отчёты", icon: AssessmentOutlined, match: ["/finance", "/stats", "/sources"], ownerOnly: true },
+  { href: "/tournaments", label: "События", icon: EmojiEventsOutlined, match: ["/month-tournament", "/tournaments", "/promos", "/results"] },
+  { href: "/rating", label: "Рейтинг", icon: LeaderboardOutlined, match: ["/rating"] },
+  { href: "/team", label: "Команда", icon: BadgeOutlined, match: ["/team", "/schedule", "/operators"] },
+  { href: "/settings/venues", label: "Настройки", icon: SettingsOutlined, match: ["/settings"], ownerOnly: true },
 ];
 
-function isNavActive(pathname: string, match: string[]) {
-  return match.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
-}
-
-/** Навигация на том же градиентном фоне, что и шапка (без отдельной «плашки») */
 export function CrmSidebar() {
   const pathname = usePathname();
+  const { user } = useAuth();
   const { collapsed, railWidthClass } = useCrmSidebarLayout();
 
   return (
-    <aside
-      className={`hidden shrink-0 flex-col bg-transparent py-2 transition-[width] duration-200 ease-out md:flex ${railWidthClass}`}
-    >
+    <aside className={`fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-bg-primary md:static md:z-auto md:shrink-0 md:border-0 md:bg-transparent md:py-2 ${railWidthClass}`}>
       <nav
         id="crm-sidebar-nav"
-        className={`flex min-h-0 flex-1 flex-col overflow-y-auto ${collapsed ? "items-center gap-1 px-1" : "gap-2 px-2"}`}
+        aria-label="Разделы CRM"
+        className="flex w-screen items-center gap-1 overflow-x-auto px-1 py-1 md:w-full md:flex-col md:overflow-y-auto"
       >
-        {NAV_ITEMS.map(({ href, label, icon, match }) => {
-          const isActive = isNavActive(pathname, match);
-          const iconWrap = collapsed
-            ? isActive
-              ? "h-10 w-10 rounded-2xl bg-white/90"
-              : "h-10 w-10 rounded-2xl"
-            : isActive
-              ? "h-[31px] w-[53px] rounded-[21px] bg-white/90"
-              : "h-10 w-10 rounded-2xl";
-
+        {NAV_ITEMS.filter((item) => !item.ownerOnly || user?.role === "ADMIN").map(({ href, label, icon: Icon, match }) => {
+          const active = match.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
           return (
             <Link
               key={href}
               href={href}
               title={collapsed ? label : undefined}
-              aria-label={collapsed ? label : undefined}
-              className={`
-                group relative flex shrink-0 flex-col items-center rounded-lg transition-colors
-                ${collapsed ? "gap-0 py-1" : "gap-1 py-1.5"}
-                ${isActive ? "text-text-secondary" : "text-text-secondary hover:bg-white/5 hover:text-white"}
-              `}
+              aria-label={label}
+              aria-current={active ? "location" : undefined}
+              className="flex shrink-0 flex-col items-center gap-1 rounded-lg px-1 py-1.5 text-text-secondary transition-colors hover:bg-white/5 hover:text-white md:w-full"
             >
-              <span className={`flex shrink-0 items-center justify-center ${iconWrap}`}>
-                <Image
-                  src={icon}
-                  alt=""
-                  width={26}
-                  height={26}
-                  className={`h-fit w-fit shrink-0 ${isActive ? "opacity-100 brightness-0" : "opacity-70 group-hover:opacity-100"}`}
-                  unoptimized
-                />
+              <span className={`flex h-8 w-14 items-center justify-center rounded-full ${active ? "bg-white/90 text-black" : ""}`}>
+                <Icon fontSize="small" />
               </span>
-              {!collapsed ? (
-                <span className="text-center text-xs font-medium leading-tight">{label}</span>
-              ) : null}
+              <span className={`text-center text-xs font-medium leading-tight ${collapsed ? "md:hidden" : ""}`}>{label}</span>
             </Link>
           );
         })}

@@ -1,5 +1,7 @@
 "use client";
 
+import { usePathname } from "next/navigation";
+import { useAuth } from "@/lib/auth-context";
 import { SectionSwitch } from "@/components/crm/SectionSwitch";
 
 const ITEMS = [
@@ -9,9 +11,15 @@ const ITEMS = [
 ];
 
 export default function StaffLayout({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const { user } = useAuth();
+  const isOwner = user?.role === "ADMIN";
+  if (!isOwner && pathname === "/operators") {
+    return <p className="text-text-secondary">Раздел доступен владельцу.</p>;
+  }
   return (
     <div className="space-y-6">
-      <SectionSwitch label="Команда" items={ITEMS} />
+      <SectionSwitch label="Команда" items={isOwner ? ITEMS : ITEMS.filter(({ href }) => href !== "/operators")} />
       {children}
     </div>
   );

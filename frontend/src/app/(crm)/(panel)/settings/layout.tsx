@@ -1,10 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { useAuth } from "@/lib/auth-context";
 import { usePathname } from "next/navigation";
 
 const TABS = [
   { href: "/settings/venues", label: "Площадки" },
+  { href: "/settings/rooms", label: "Комнаты" },
+  { href: "/settings/tv", label: "ТВ-экран" },
   { href: "/settings/roles", label: "Роли и доступы" },
   { href: "/settings/prices", label: "Цены" },
   { href: "/settings/plan", label: "План месяца" },
@@ -16,6 +19,8 @@ const TABS = [
 
 export default function SettingsLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const { user } = useAuth();
+  if (user?.role !== "ADMIN") return <p className="text-text-secondary">Настройки доступны владельцу.</p>;
 
   return (
     <div className="space-y-6">

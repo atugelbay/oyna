@@ -164,40 +164,41 @@ export class AuthService {
       throw new UnauthorizedException('Нет доступа к CRM');
     }
 
-    if (dto.isEmployee && dto.code) {
+    let venueId: string | undefined;
+    let valid = false;
+    if (user.role === 'ADMIN') {
+      valid = Boolean(dto.password && user.passwordHash && await bcrypt.compare(dto.password, user.passwordHash));
+    } else if (dto.code) {
       const accessCode = await this.prisma.venueAccessCode.findFirst({
-        where: { role: user.role as any, code: dto.code },
+        where: {
+          role: user.role,
+          code: dto.code.trim().toUpperCase(),
+          venue: { staffVenues: { some: { userId: user.id } } },
+        },
+        select: { venueId: true },
       });
-      if (!accessCode) {
-        const failed = await this.rateLimit.recordFailure(lockKey);
-        if (failed.locked) {
-          await this.prisma.auditLog.create({
-            data: { action: 'crm_login_locked', entity: 'user', entityId: user.id, ip, detail: phoneNorm.slice(-4) },
-          });
-        }
-        throw new UnauthorizedException('Неверный код доступа');
+      venueId = accessCode?.venueId;
+      valid = Boolean(venueId);
+    }
+
+    if (!valid) {
+      const failed = await this.rateLimit.recordFailure(lockKey);
+      if (failed.locked) {
+        await this.prisma.auditLog.create({
+          data: { action: 'crm_login_locked', entity: 'user', entityId: user.id, ip, detail: phoneNorm.slice(-4) },
+        });
+        await this.rateLimit.assertNotLocked(lockKey);
       }
-    } else if (dto.password) {
-      if (!user.passwordHash) {
-        throw new UnauthorizedException('Пароль не установлен');
-      }
-      const isValid = await bcrypt.compare(dto.password, user.passwordHash);
-      if (!isValid) {
-        const failed = await this.rateLimit.recordFailure(lockKey);
-        if (failed.locked) {
-          await this.prisma.auditLog.create({
-            data: { action: 'crm_login_locked', entity: 'user', entityId: user.id, ip, detail: phoneNorm.slice(-4) },
-          });
-        }
-        throw new UnauthorizedException('Неверный пароль');
-      }
-    } else {
-      throw new BadRequestException('Необходим пароль или код доступа');
+      throw new UnauthorizedException({
+        code: 'WRONG_SECRET',
+        attemptsLeft: failed.attemptsLeft,
+        message: user.role === 'ADMIN' ? 'Неверный пароль' : 'Неверный код точки',
+      });
     }
 
     await this.rateLimit.clearFailures(lockKey);
     // Первый вход в CRM за смену — это «пришёл» в графике. Ошибка отметки не мешает входу.
-    await this.team.markArrival(user.id).catch(() => undefined);
+    await this.team.markArrival(user.id, venueId).catch(() => undefined);
     const tokens = await this.generateTokens(user.id, user.phone, user.role);
 
     return {

@@ -70,6 +70,7 @@ export class UsersController {
     description: 'newToday | birthdayToday',
   })
   search(
+    @CurrentUser('role') role: Role,
     @Query('q') q?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
@@ -81,14 +82,19 @@ export class UsersController {
       page ? parseInt(page, 10) : 1,
       limit ? parseInt(limit, 10) : 20,
       allowed,
+      role === Role.ADMIN,
     );
   }
 
   @Get(':id')
   @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
   @ApiOperation({ summary: 'Профиль пользователя по ID' })
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.usersService.findById(id);
+  findOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser('id') actorId: string,
+    @CurrentUser('role') role: Role,
+  ) {
+    return this.usersService.findById(id, role === Role.ADMIN || actorId === id);
   }
 
   @Patch(':id')

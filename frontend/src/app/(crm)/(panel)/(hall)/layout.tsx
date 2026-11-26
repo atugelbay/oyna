@@ -4,7 +4,6 @@ import { SectionSwitch } from "@/components/crm/SectionSwitch";
 
 const ITEMS = [
   { href: "/live", label: "Сейчас в зале" },
-  { href: "/rooms", label: "Комнаты" },
   { href: "/sessions-log", label: "Сеансы" },
   { href: "/bookings", label: "Брони" },
 ];

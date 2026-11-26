@@ -54,7 +54,7 @@ export default function SchedulePage() {
   const { user } = useAuth();
   const role = user?.role?.toUpperCase();
   const isAdmin = role === "ADMIN";
-  const canPlan = isAdmin || role === "MANAGER";
+  const canPlan = isAdmin;
   const today = almatyToday();
 
   const [weekStart, setWeekStart] = useState(mondayOf(today));

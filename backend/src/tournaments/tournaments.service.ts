@@ -1,8 +1,11 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { TournamentStatus } from '@prisma/client';
+import { maskPhone } from '../common/utils/phone.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateTournamentDto } from './dto/create-tournament.dto';
 import { UpdateTournamentDto } from './dto/update-tournament.dto';
+
+const playerFields = { id: true, nickname: true, name: true, phone: true, birthDate: true, loyaltyStatus: true } as const;
 
 @Injectable()
 export class TournamentsService {
@@ -36,22 +39,33 @@ export class TournamentsService {
     });
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, showPhone = false) {
     const tournament = await this.prisma.tournament.findUnique({
       where: { id },
       include: {
         venue: true,
         teams: {
           include: {
-            members: { include: { user: true } },
+            members: { include: { user: { select: playerFields } } },
             _count: { select: { members: true } },
           },
         },
-        results: { include: { user: true } },
+        results: { include: { user: { select: playerFields } } },
       },
     });
     if (!tournament) throw new NotFoundException('Tournament not found');
-    return tournament;
+    const visiblePlayer = (user: (typeof tournament.results)[number]['user']) => user && ({
+      ...user,
+      phone: showPhone ? user.phone : maskPhone(user.phone),
+    });
+    return {
+      ...tournament,
+      teams: tournament.teams.map((team) => ({
+        ...team,
+        members: team.members.map((member) => ({ ...member, user: visiblePlayer(member.user) })),
+      })),
+      results: tournament.results.map((result) => ({ ...result, user: visiblePlayer(result.user) })),
+    };
   }
 
   async update(id: string, dto: UpdateTournamentDto) {

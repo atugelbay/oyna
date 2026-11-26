@@ -11,20 +11,32 @@ export class VenuesService {
     return this.prisma.venue.create({ data: dto });
   }
 
-  async findAll() {
+  publicList() {
     return this.prisma.venue.findMany({
+      where: { status: 'OPEN' },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  async findAll(staffId?: string) {
+    return this.prisma.venue.findMany({
+      where: staffId ? { staffVenues: { some: { userId: staffId } } } : undefined,
       include: { _count: { select: { rooms: true } } },
       orderBy: { name: 'asc' },
     });
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, staffId?: string) {
     const venue = await this.prisma.venue.findUnique({
-      where: { id },
+      where: { id, ...(staffId ? { staffVenues: { some: { userId: staffId } } } : {}) },
       include: { rooms: { include: { modes: true } } },
     });
     if (!venue) throw new NotFoundException('Точка не найдена');
-    return venue;
+    return {
+      ...venue,
+      rooms: venue.rooms.map(({ stationApiKeyHash: _keyHash, ...room }) => room),
+    };
   }
 
   async update(id: string, dto: UpdateVenueDto) {

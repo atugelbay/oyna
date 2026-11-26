@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, FormEvent } from "react";
+import axios from "axios";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { readApiUserError } from "@/lib/api-error-message";
@@ -25,6 +26,10 @@ export default function LoginPage() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError("");
+    if (!phone || !secret.trim()) {
+      setError(!phone ? "Введите номер телефона" : isOwner ? "Введите пароль" : "Введите код точки");
+      return;
+    }
     setLoading(true);
     try {
       if (isOwner) {
@@ -34,7 +39,15 @@ export default function LoginPage() {
       }
       router.push("/dashboard");
     } catch (err: unknown) {
-      setError(readApiUserError(err, "Ошибка входа"));
+      const details = axios.isAxiosError(err) ? err.response?.data : undefined;
+      const message = readApiUserError(err, "Ошибка входа");
+      if (details?.code === "LOCKED" && typeof details.retryAfterSeconds === "number") {
+        setError(`${message}. Повторите через ${details.retryAfterSeconds} с.`);
+      } else if (typeof details?.attemptsLeft === "number") {
+        setError(`${message}. Осталось попыток: ${details.attemptsLeft}.`);
+      } else {
+        setError(message);
+      }
     } finally {
       setLoading(false);
     }
@@ -67,6 +80,7 @@ export default function LoginPage() {
             onChange={(id) => {
               setActiveTab(id);
               setSecret("");
+              setError("");
             }}
           />
 
@@ -78,14 +92,14 @@ export default function LoginPage() {
               autoComplete="tel"
             />
             <Input
-              label={isOwner ? "Пароль" : "Код системы"}
+              label={isOwner ? "Пароль" : "Код точки"}
               isPassword
               value={secret}
               onChange={(e) => setSecret(e.target.value)}
               autoComplete={isOwner ? "current-password" : "off"}
             />
             {error && (
-              <p className="text-danger text-sm text-center">{error}</p>
+              <p role="alert" className="text-danger text-sm text-center">{error}</p>
             )}
             <Button type="submit" disabled={loading}>
               {loading ? "Вход..." : "Войти в систему"}

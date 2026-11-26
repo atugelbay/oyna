@@ -932,11 +932,14 @@ export class OpsService {
     });
   }
 
-  markArrived(id: string) {
-    return this.prisma.staffSchedule.update({
-      where: { id },
+  async markArrived(id: string, actorId: string) {
+    await this.prisma.staffSchedule.updateMany({
+      where: { id, userId: actorId, arrivedAt: null, leftAt: null },
       data: { arrivedAt: new Date() },
     });
+    const shift = await this.prisma.staffSchedule.findUnique({ where: { id, userId: actorId } });
+    if (!shift) throw new NotFoundException('Ваша смена не найдена');
+    return shift;
   }
 
   async sourceReport() {

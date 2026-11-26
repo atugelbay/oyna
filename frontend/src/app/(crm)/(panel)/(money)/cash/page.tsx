@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import api from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { useCrmVenue } from "@/lib/venue-context";
-import { CATALOG_CATEGORY_LABEL, payMethodLabel, saleStatusLabel } from "@/lib/crm-labels";
+import { CATALOG_CATEGORY_LABEL, payMethodLabel } from "@/lib/crm-labels";
 import { formatTenge } from "@/lib/money";
 import { isAlmatyWeekend } from "@/lib/almaty";
 
@@ -57,7 +57,7 @@ type ShiftSummary = {
   byMethod: Record<string, number>;
   cashIn: number;
   cashOut: number;
-  expenses: number;
+  expenses?: number;
 };
 
 const CARD_METHODS: CardMethod[] = ["KASPI", "HALYK", "FREEDOM"];
@@ -78,12 +78,18 @@ function toInt(value: string) {
 
 export default function CashPage() {
   const { selectedVenueId } = useCrmVenue();
+  return <CashRegister key={selectedVenueId} selectedVenueId={selectedVenueId} />;
+}
+
+function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
   const { user } = useAuth();
   const isAdmin = user?.role?.toUpperCase() === "ADMIN";
 
-  const [shift, setShift] = useState<any>(null);
+  const [shift, setShift] = useState<{ id: string; number: number; openedById: string } | null>(null);
+  const [loadedVenueId, setLoadedVenueId] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [openingCash, setOpeningCash] = useState("0");
+  const [openingNote, setOpeningNote] = useState("");
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
   const [busy, setBusy] = useState(false);
@@ -127,10 +133,6 @@ export default function CashPage() {
   const [closeForm, setCloseForm] = useState({ cash: "", kaspi: "", halyk: "", freedom: "", comment: "" });
 
   // Отмена и возврат
-  const [cancelFor, setCancelFor] = useState<any | null>(null);
-  const [cancelReason, setCancelReason] = useState("");
-  const [refundFor, setRefundFor] = useState<any | null>(null);
-  const [refundForm, setRefundForm] = useState({ amount: "", reason: "", method: "CASH" });
 
   const total = useMemo(() => cart.reduce((s, l) => s + l.priceTenge * l.qty, 0), [cart]);
   const gameMinutes = useMemo(
@@ -172,8 +174,9 @@ export default function CashPage() {
       api.get("/cash/catalog", { params: { venueId: selectedVenueId } }),
     ]);
     setShift(current);
+    setLoadedVenueId(selectedVenueId);
     setCatalog(items ?? []);
-    if (current?.id) {
+    if (current?.id && (isAdmin || current.openedById === user?.id)) {
       try {
         const { data: report } = await api.get(`/cash/shifts/${current.id}/report`);
         setExpected(report.expected);
@@ -197,7 +200,14 @@ export default function CashPage() {
       setSummary(null);
       setShiftBarter(null);
     }
-  }, [selectedVenueId]);
+  }, [selectedVenueId, isAdmin, user?.id]);
+
+  useEffect(() => {
+    const target = window.location.hash.slice(1);
+    if (loadedVenueId === selectedVenueId && (target === "open-shift" || target === "close-shift")) {
+      document.getElementById(target)?.scrollIntoView();
+    }
+  }, [loadedVenueId, selectedVenueId, shift?.id]);
 
   useEffect(() => {
     load().catch((e) => setError(e?.response?.data?.message || "Не удалось загрузить кассу"));
@@ -294,7 +304,10 @@ export default function CashPage() {
       await api.post("/cash/shifts/open", {
         venueId: selectedVenueId,
         openingCash: toInt(openingCash) || 0,
+        openingNote: openingNote.trim() || undefined,
       });
+      setOpeningNote("");
+      window.dispatchEvent(new Event("crm:shift-changed"));
       await load();
     } catch (e: any) {
       setError(e?.response?.data?.message || "Не удалось открыть смену");
@@ -505,36 +518,10 @@ export default function CashPage() {
     try {
       await api.post(`/cash/sales/${saleId}/cancel`, { reason });
       setBanner(null);
-      setCancelFor(null);
-      setCancelReason("");
       setOk("Продажа отменена, минуты сняты");
       await load();
     } catch (e: any) {
       setError(e?.response?.data?.message || "Не удалось отменить");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function refundSale() {
-    if (!refundFor) return;
-    const amount = toInt(refundForm.amount);
-    if (!Number.isFinite(amount) || amount < 1) return setError("Укажите сумму возврата");
-    if (!refundForm.reason.trim()) return setError("Укажите причину возврата");
-    setBusy(true);
-    setError("");
-    try {
-      const { data } = await api.post(`/cash/sales/${refundFor.id}/refund`, {
-        amountTenge: amount,
-        reason: refundForm.reason.trim(),
-        method: refundForm.method,
-      });
-      setOk(`Возврат ${formatTenge(amount)} проведён, снято ${data.removedMinutes} мин`);
-      setRefundFor(null);
-      setRefundForm({ amount: "", reason: "", method: "CASH" });
-      await load();
-    } catch (e: any) {
-      setError(e?.response?.data?.message || "Возврат не прошёл");
     } finally {
       setBusy(false);
     }
@@ -578,7 +565,9 @@ export default function CashPage() {
         closingFreedom: toInt(closeForm.freedom) || 0,
         closeComment: closeForm.comment || undefined,
       });
+      window.dispatchEvent(new Event("crm:shift-changed"));
       setOk("Смена закрыта");
+      setBanner(null);
       resetSale();
       await load();
     } catch (e: any) {
@@ -588,7 +577,6 @@ export default function CashPage() {
     }
   }
 
-  const sales: any[] = shift?.sales ?? [];
   const ownShift = !!shift && (isAdmin || shift.openedById === user?.id);
 
   return (
@@ -600,9 +588,9 @@ export default function CashPage() {
             Кому → товары → чек → оплата → «Провести». Оплаченные минуты действуют 24 часа.
           </p>
         </div>
-        {shift ? (
+        {ownShift ? (
           <button type="button" onClick={() => setXOpen(true)} className="min-h-11 rounded-xl bg-bg-secondary px-4 text-sm">
-            Итог сейчас
+            Итог смены
           </button>
         ) : null}
       </div>
@@ -638,14 +626,26 @@ export default function CashPage() {
         </div>
       ) : null}
 
-      {!shift ? (
-        <div className="rounded-xl bg-bg-secondary p-4">
+      {!selectedVenueId ? (
+        <p className="text-sm text-text-secondary">Выберите игровую точку</p>
+      ) : loadedVenueId !== selectedVenueId ? (
+        !error && <p role="status" className="text-sm text-text-secondary">Загружаем кассу…</p>
+      ) : !shift ? (
+        <div id="open-shift" className="rounded-xl bg-bg-secondary p-4">
           <p className="mb-3 text-sm text-red-300">Смена не открыта — продажи невозможны.</p>
-          <label className="mb-2 block text-sm">Наличные на начало</label>
+          <label htmlFor="opening-cash" className="mb-2 block text-sm">Наличные на начало</label>
           <input
             inputMode="numeric"
+            id="opening-cash"
             value={openingCash}
             onChange={(e) => setOpeningCash(e.target.value)}
+            className="mb-3 h-12 w-full rounded-xl bg-bg-card px-3 text-base"
+          />
+          <label htmlFor="opening-note" className="mb-2 block text-sm">Комментарий при расхождении</label>
+          <input
+            id="opening-note"
+            value={openingNote}
+            onChange={(e) => setOpeningNote(e.target.value)}
             className="mb-3 h-12 w-full rounded-xl bg-bg-card px-3 text-base"
           />
           <button
@@ -993,69 +993,6 @@ export default function CashPage() {
             </div>
           </section>
 
-          <section className="space-y-3 rounded-xl bg-bg-secondary p-4 lg:col-span-2">
-            <h2 className="text-lg font-semibold">Продажи смены</h2>
-            {sales.length === 0 ? (
-              <p className="text-sm text-text-secondary">Пока нет</p>
-            ) : (
-              <ul className="space-y-2">
-                {[...sales].reverse().map((sale) => (
-                  <li key={sale.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-bg-card px-3 py-2 text-sm">
-                    <div>
-                      <p className="font-medium">
-                        №{sale.number} ·{" "}
-                        {sale.isBarter ? `Бартер · ${sale.minutesCredited} мин` : formatTenge(sale.totalTenge)} ·{" "}
-                        {saleStatusLabel(sale.status)}
-                        {sale.refundTenge > 0 ? ` · возврат ${formatTenge(sale.refundTenge)}` : ""}
-                        {sale.status === "COMPLETED" && !sale.isBarter && !sale.receiptChecked ? " · без чека" : ""}
-                      </p>
-                      <p className="text-xs text-text-secondary">
-                        {sale.isGuest ? "Гость · " : sale.userIds?.length > 1 ? `${sale.userIds.length} игрока · ` : ""}
-                        {sale.lines?.map((l: any) => `${l.name}×${l.qty}`).join(", ")}
-                        {" · "}
-                        {sale.isBarter
-                          ? sale.comment || "Бартер"
-                          : sale.payments?.map((p: any) => `${payMethodLabel(p.method)} ${formatTenge(p.amountTenge)}`).join(", ")}
-                      </p>
-                    </div>
-                    {sale.status !== "CANCELLED" ? (
-                      <div className="flex gap-2">
-                        {sale.refundTenge === 0 ? (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            className="min-h-11 rounded-xl bg-bg-secondary px-3"
-                            onClick={() => {
-                              setCancelFor(sale);
-                              setCancelReason("");
-                            }}
-                          >
-                            Отменить
-                          </button>
-                        ) : null}
-                        {isAdmin && !sale.isBarter && sale.totalTenge > sale.refundTenge ? (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            className="min-h-11 rounded-xl bg-bg-secondary px-3"
-                            onClick={() => {
-                              setRefundFor(sale);
-                              setRefundForm({ amount: "", reason: "", method: "CASH" });
-                            }}
-                          >
-                            Возврат
-                          </button>
-                        ) : null}
-                      </div>
-                    ) : (
-                      <span className="text-xs text-text-muted">{sale.cancelReason || "Отменена"}</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
           <section className="space-y-3 rounded-xl bg-bg-secondary p-4">
             <h2 className="text-lg font-semibold">Деньги в кассе</h2>
             <div className="flex flex-wrap gap-2">
@@ -1099,7 +1036,7 @@ export default function CashPage() {
             </button>
           </section>
 
-          <section className="space-y-3 rounded-xl bg-bg-secondary p-4">
+          <section id="close-shift" className="space-y-3 rounded-xl bg-bg-secondary p-4">
             <h2 className="text-lg font-semibold">Закрытие смены</h2>
             {expected ? (
               <div className="overflow-x-auto text-sm">
@@ -1196,83 +1133,13 @@ export default function CashPage() {
         </Modal>
       ) : null}
 
-      {cancelFor ? (
-        <Modal onClose={() => setCancelFor(null)} title={`Отмена продажи №${cancelFor.number}`}>
-          <p className="mt-2 text-sm text-text-secondary">Минуты по этой продаже снимутся, продажа будет помечена «Отменена».</p>
-          <input
-            autoFocus
-            value={cancelReason}
-            onChange={(e) => setCancelReason(e.target.value)}
-            placeholder="Причина (обязательно)"
-            className="mt-3 h-12 w-full rounded-xl bg-bg-card px-3"
-          />
-          <div className="mt-4 flex gap-2">
-            <button type="button" className="min-h-12 flex-1 rounded-xl bg-bg-card" onClick={() => setCancelFor(null)}>
-              Назад
-            </button>
-            <button
-              type="button"
-              disabled={busy || !cancelReason.trim()}
-              className="min-h-12 flex-1 rounded-xl bg-red-500/80 font-semibold disabled:opacity-50"
-              onClick={() => cancelSale(cancelFor.id, cancelReason.trim())}
-            >
-              Отменить продажу
-            </button>
-          </div>
-        </Modal>
-      ) : null}
-
-      {refundFor ? (
-        <Modal onClose={() => setRefundFor(null)} title={`Возврат по продаже №${refundFor.number}`}>
-          <p className="mt-2 text-sm text-text-secondary">
-            Можно вернуть до {formatTenge(refundFor.totalTenge - refundFor.refundTenge)}. Несыгранные минуты снимутся.
-          </p>
-          <input
-            inputMode="numeric"
-            value={refundForm.amount}
-            onChange={(e) => setRefundForm({ ...refundForm, amount: e.target.value })}
-            placeholder="Сумма возврата"
-            className="mt-3 h-12 w-full rounded-xl bg-bg-card px-3"
-          />
-          <input
-            value={refundForm.reason}
-            onChange={(e) => setRefundForm({ ...refundForm, reason: e.target.value })}
-            placeholder="Причина (обязательно)"
-            className="mt-2 h-12 w-full rounded-xl bg-bg-card px-3"
-          />
-          <select
-            value={refundForm.method}
-            onChange={(e) => setRefundForm({ ...refundForm, method: e.target.value })}
-            className="mt-2 h-12 w-full rounded-xl bg-bg-card px-3"
-          >
-            {["CASH", ...CARD_METHODS].map((m) => (
-              <option key={m} value={m}>
-                {payMethodLabel(m)}
-              </option>
-            ))}
-          </select>
-          <div className="mt-4 flex gap-2">
-            <button type="button" className="min-h-12 flex-1 rounded-xl bg-bg-card" onClick={() => setRefundFor(null)}>
-              Назад
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              className="min-h-12 flex-1 rounded-xl bg-cyan font-semibold text-black disabled:opacity-50"
-              onClick={refundSale}
-            >
-              Вернуть
-            </button>
-          </div>
-        </Modal>
-      ) : null}
-
       {xOpen && shift ? (
         <Modal onClose={() => setXOpen(false)} title={`Итог смены №${shift.number} сейчас`}>
           {summary ? (
             <div className="mt-3 space-y-1 text-sm">
               <p>
-                Продаж: {summary.sales} · выручка <b>{formatTenge(summary.revenue)}</b>
+                {isAdmin ? "Продаж" : "Мои продажи"}: {summary.sales}
+                {isAdmin ? <> · выручка <b>{formatTenge(summary.revenue)}</b></> : null}
               </p>
               {summary.refunds > 0 ? <p>Возвраты: {formatTenge(summary.refunds)}</p> : null}
               {summary.cancelled > 0 ? <p>Отменено продаж: {summary.cancelled}</p> : null}
@@ -1285,8 +1152,8 @@ export default function CashPage() {
               ))}
               <p className="pt-2 text-text-secondary">Наличные в кассе</p>
               <p>
-                Внесено: {formatTenge(summary.cashIn)} · изъято: {formatTenge(summary.cashOut)} · расходы:{" "}
-                {formatTenge(summary.expenses)}
+                Внесено: {formatTenge(summary.cashIn)} · изъято: {formatTenge(summary.cashOut)}
+                {isAdmin ? <> · расходы: {formatTenge(summary.expenses ?? 0)}</> : null}
               </p>
               {expected ? (
                 <p>

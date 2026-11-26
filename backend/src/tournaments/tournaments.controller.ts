@@ -17,7 +17,7 @@ import { CreateTournamentDto } from './dto/create-tournament.dto';
 import { UpdateTournamentDto } from './dto/update-tournament.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards';
-import { Roles } from '../common/decorators';
+import { CurrentUser, Roles } from '../common/decorators';
 
 @ApiTags('Tournaments')
 @Controller('tournaments')
@@ -34,9 +34,12 @@ export class TournamentsController {
   }
 
   @Get(':id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
   @ApiOperation({ summary: 'Get tournament by id' })
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.tournamentsService.findOne(id);
+  findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser('role') role: Role) {
+    return this.tournamentsService.findOne(id, role === Role.ADMIN);
   }
 
   @Post()

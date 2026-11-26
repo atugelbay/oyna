@@ -1,10 +1,8 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import Link from "next/link";
 import { Avatar } from "@mui/material";
 import KeyboardArrowDownRoundedIcon from "@mui/icons-material/KeyboardArrowDownRounded";
-import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
 import { useAuth } from "@/lib/auth-context";
 import { useCrmVenue } from "@/lib/venue-context";
 
@@ -64,22 +62,22 @@ export function CrmHeader() {
 
   return (
     <header className="flex min-w-0 flex-1 items-center justify-end gap-4 py-2 overflow-visible">
-      <div className="flex items-center gap-3 sm:gap-4">
-        <div className="flex items-center gap-2">
-          <div className="relative" ref={venueMenuRef}>
+      <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="relative min-w-0" ref={venueMenuRef}>
             <button
               type="button"
               onClick={() => venues.length > 0 && setVenueMenuOpen((o) => !o)}
               disabled={venuesLoading || venues.length === 0}
               aria-expanded={venueMenuOpen}
               aria-haspopup="listbox"
-              className={`flex flex-col items-start text-left ${
+              className={`flex w-full min-w-0 flex-col items-start text-left ${
                 venues.length > 0 && !venuesLoading ? "cursor-pointer" : "cursor-default opacity-80"
               } ${venueMenuOpen ? "rounded-t-lg bg-white/[0.06] px-1 -mx-1" : ""}`}
             >
               <span className="text-xs leading-tight text-text-secondary">Игровая точка</span>
-              <span className="flex items-center gap-1 text-sm font-medium leading-tight text-white">
-                {venueLabel}
+              <span className="flex max-w-full items-center gap-1 text-sm font-medium leading-tight text-white">
+                <span className="truncate">{venueLabel}</span>
                 {venues.length > 0 ? (
                   <KeyboardArrowDownRoundedIcon
                     sx={{
@@ -94,7 +92,7 @@ export function CrmHeader() {
             </button>
             {venueMenuOpen && venues.length > 0 ? (
               <ul
-                className="absolute left-0 top-full z-[200] mt-1 min-w-[220px] max-w-[min(100vw-2rem,320px)] rounded-xl border border-surface-border bg-[#19232E] py-1 shadow-lg shadow-black/40"
+                className="absolute right-0 top-full z-[200] mt-1 min-w-[220px] max-w-[min(100vw-2rem,320px)] rounded-xl border border-surface-border bg-[#19232E] py-1 shadow-lg shadow-black/40"
                 role="listbox"
                 aria-label="Выбор площадки"
               >
@@ -123,13 +121,6 @@ export function CrmHeader() {
               </ul>
             ) : null}
           </div>
-          <Link
-            href="/settings"
-            className="inline-flex items-center justify-center rounded-xl border border-surface-border/50 p-2 text-text-secondary transition-colors hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan/50"
-            aria-label="Настройки"
-          >
-            <SettingsOutlinedIcon sx={{ fontSize: 22 }} />
-          </Link>
         </div>
         <div className="relative" ref={profileMenuRef}>
           <button
@@ -188,7 +179,7 @@ function getRoleLabel(role?: string) {
   if (!role) return "Сотрудник";
 
   const normalizedRole = role.toUpperCase();
-  if (normalizedRole === "ADMIN" || normalizedRole === "OWNER") return "Администратор";
+  if (normalizedRole === "ADMIN" || normalizedRole === "OWNER") return "Владелец";
   if (normalizedRole === "MANAGER") return "Менеджер";
   if (normalizedRole === "CASHIER") return "Кассир";
   if (normalizedRole === "OPERATOR") return "Оператор";

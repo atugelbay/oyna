@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Controller, Delete, ForbiddenException, Get, Header, NotFoundException, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { RatingService } from './rating.service';
@@ -29,6 +29,7 @@ export class RatingController {
     @Query('room') room?: string,
     @Query('venueId') venueId?: string,
     @Query('limit') limit?: string,
+    @Query('q') q?: string,
   ) {
     return this.rating.board({
       period,
@@ -38,16 +39,18 @@ export class RatingController {
       room,
       venueId,
       limit: limit ? parseInt(limit, 10) : 50,
+      q,
     });
   }
 
   @Get('tv/rating')
+  @Header('Cache-Control', 'no-store')
   async tv(
     @Query('point') point?: string,
     @Query('key') key?: string,
     @Query('room') room?: string,
   ) {
-    if (!point || !key) return { error: 'key required' };
+    if (!point || !key) throw new ForbiddenException('Требуется действующая ссылка на ТВ-экран');
     const screens = await this.prisma.tvScreen.findMany({ where: { venueId: point } });
     let screen = null as (typeof screens)[number] | null;
     for (const row of screens) {
@@ -56,7 +59,7 @@ export class RatingController {
         break;
       }
     }
-    if (!screen) return { error: 'forbidden' };
+    if (!screen) throw new ForbiddenException('Ссылка на ТВ-экран отозвана или недействительна');
     const [day, month, year, kings] = await Promise.all([
       this.rating.board({ period: 'day', venueId: point, room: room || 'all', limit: screen.topN }),
       this.rating.board({ period: 'month', venueId: point, room: room || 'all', limit: screen.topN }),
@@ -86,20 +89,59 @@ export class RatingController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN)
   async issueTvKey(
-    @Param('venueId') venueId: string,
+    @Param('venueId', ParseUUIDPipe) venueId: string,
     @CurrentUser('id') actorId: string,
   ) {
     const key = randomBytes(24).toString('hex');
     const keyHash = await bcrypt.hash(key, 10);
-    const screen = await this.prisma.tvScreen.create({
-      data: { venueId, keyHash },
-    });
-    await this.prisma.auditLog.create({
-      data: { actorId, action: 'tv_key', entity: 'tv_screen', entityId: screen.id },
+    const screen = await this.prisma.$transaction(async (tx) => {
+      // Сериализуем выпуск и отзыв ссылок для одной точки.
+      const venue = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM venues WHERE id = ${venueId} FOR UPDATE`;
+      if (!venue.length) throw new NotFoundException('Точка не найдена');
+      const previous = await tx.tvScreen.findFirst({ where: { venueId }, orderBy: { createdAt: 'desc' } });
+      await tx.tvScreen.deleteMany({ where: { venueId } });
+      const screen = await tx.tvScreen.create({
+        data: {
+          venueId,
+          keyHash,
+          ...(previous && {
+            seconds: previous.seconds,
+            topN: previous.topN,
+            sponsorOn: previous.sponsorOn,
+            sponsorText: previous.sponsorText,
+            ticker: previous.ticker,
+          }),
+        },
+      });
+      await tx.auditLog.create({
+        data: { actorId, action: 'tv_key', entity: 'tv_screen', entityId: screen.id },
+      });
+      return screen;
     });
     return {
       url: `https://oyna.pro/tv/rating?point=${venueId}&key=${key}`,
       screenId: screen.id,
     };
+  }
+
+  @Delete('venues/:venueId/tv-key')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  async revokeTvKey(
+    @Param('venueId', ParseUUIDPipe) venueId: string,
+    @CurrentUser('id') actorId: string,
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      const venue = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM venues WHERE id = ${venueId} FOR UPDATE`;
+      if (!venue.length) throw new NotFoundException('Точка не найдена');
+      const { count } = await tx.tvScreen.deleteMany({ where: { venueId } });
+      if (count) {
+        await tx.auditLog.create({
+          data: { actorId, action: 'tv_key_revoked', entity: 'venue', entityId: venueId },
+        });
+      }
+    });
+    return { revoked: true };
   }
 }

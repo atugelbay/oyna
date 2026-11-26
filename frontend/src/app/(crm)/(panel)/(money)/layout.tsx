@@ -5,8 +5,6 @@ import { SectionSwitch } from "@/components/crm/SectionSwitch";
 const ITEMS = [
   { href: "/cash", label: "Касса" },
   { href: "/payments", label: "Оплаты" },
-  { href: "/finance", label: "Финансы" },
-  { href: "/stats", label: "Статистика" },
   { href: "/certificates", label: "Сертификаты" },
 ];
 

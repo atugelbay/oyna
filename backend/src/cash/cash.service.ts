@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { CashMoveType, PayMethod, Prisma, Role, SaleStatus } from '@prisma/client';
 import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { isCrmExtraRoleName } from '../settings/crm-extra-roles.constants';
 import { MinuteLedgerService } from '../ledger/minute-ledger.service';
 import { TeamService } from '../team/team.service';
 import { addDays } from '../domain/rules';
@@ -58,7 +59,8 @@ export class CashService {
     });
   }
 
-  async openShift(dto: OpenShiftDto, operatorId: string) {
+  async openShift(dto: OpenShiftDto, operatorId: string, role: Role) {
+    await this.assertVenueAccess(dto.venueId, operatorId, role);
     const open = await this.prisma.cashShift.findFirst({
       where: { venueId: dto.venueId, status: 'OPEN' },
     });
@@ -126,18 +128,36 @@ export class CashService {
     return { shift: closed, expected, gaps };
   }
 
-  async current(venueId: string) {
-    return this.prisma.cashShift.findFirst({
-      where: { venueId, status: 'OPEN' },
-      include: { sales: { include: { payments: true, lines: true } }, movements: true },
+  private async assertVenueAccess(venueId: string, actorId: string, role: Role) {
+    if (role === Role.ADMIN) return;
+    const assignment = await this.prisma.staffVenue.findUnique({
+      where: { userId_venueId: { userId: actorId, venueId } },
+      select: { id: true },
     });
+    if (!assignment) throw new ForbiddenException('Точка недоступна');
+  }
+
+  async current(venueId: string, actorId: string, role: Role) {
+    if (!venueId) throw new BadRequestException('Выберите точку');
+    await this.assertVenueAccess(venueId, actorId, role);
+    const shift = await this.prisma.cashShift.findFirst({
+      where: { venueId, status: 'OPEN' },
+      select: { id: true, number: true, openedAt: true, openedById: true },
+    });
+    if (!shift) return null;
+    const operator = await this.prisma.user.findUnique({
+      where: { id: shift.openedById },
+      select: { name: true, nickname: true },
+    });
+    return { ...shift, operatorName: operator?.name || operator?.nickname || null };
   }
 
   async sell(dto: CreateSaleDto, operatorId: string, role: Role) {
-    if (!(STAFF as string[]).includes(role)) {
+    if (!STAFF.includes(role) && !isCrmExtraRoleName(role)) {
       throw new ForbiddenException('Нет права на продажу');
     }
     const isAdmin = role === Role.ADMIN;
+    await this.assertVenueAccess(dto.venueId, operatorId, role);
     const shift = await this.prisma.cashShift.findFirst({
       where: { venueId: dto.venueId, status: 'OPEN' },
     });
@@ -316,7 +336,7 @@ export class CashService {
       if (kind === 'BOOKING') {
         if (!line.bookingId) throw new BadRequestException('Не выбрана бронь');
         const booking = await this.prisma.booking.findUnique({ where: { id: line.bookingId } });
-        if (!booking) throw new NotFoundException('Бронь не найдена');
+        if (!booking || booking.venueId !== dto.venueId) throw new NotFoundException('Бронь не найдена');
         if (booking.status === 'CANCELLED' || booking.status === 'NO_SHOW') {
           throw new BadRequestException('Бронь отменена');
         }
@@ -338,7 +358,12 @@ export class CashService {
         continue;
       }
       const item = line.itemId ? byId.get(line.itemId) : undefined;
-      if (line.itemId && !item) throw new BadRequestException('Позиция не найдена');
+      if (line.itemId && (!item?.active || (item.venueId !== null && item.venueId !== dto.venueId))) {
+        throw new BadRequestException('Позиция не найдена в каталоге точки');
+      }
+      if (item && (kind === 'CERTIFICATE') !== (item.category === 'CERTIFICATE')) {
+        throw new BadRequestException('Тип позиции должен совпадать с каталогом');
+      }
       if (!item && !isAdmin) {
         throw new ForbiddenException('Позиция не из каталога — только владелец');
       }
@@ -544,8 +569,11 @@ export class CashService {
     }));
   }
 
-  async move(shiftId: string, dto: CashMoveDto, operatorId: string) {
+  async move(shiftId: string, dto: CashMoveDto, operatorId: string, role: Role) {
     const shift = await this.mustShift(shiftId);
+    if (role !== Role.ADMIN && shift.openedById !== operatorId) {
+      throw new ForbiddenException('Движение денег доступно для своей смены');
+    }
     if (shift.status !== 'OPEN') throw new BadRequestException('Смена закрыта');
     const comment = dto.comment?.trim();
     if (!comment) throw new BadRequestException('Напишите комментарий к движению денег');
@@ -589,6 +617,7 @@ export class CashService {
     from?: string;
     to?: string;
     cancelled?: string;
+    scope?: string;
     page?: number;
     limit?: number;
     actorRole: Role;
@@ -599,6 +628,10 @@ export class CashService {
       where.operatorId = filter.actorId;
     } else if (filter.operatorId) where.operatorId = filter.operatorId;
     if (filter.venueId) where.venueId = filter.venueId;
+    if (filter.scope === 'current') {
+      if (!filter.venueId) throw new BadRequestException('Выберите точку');
+      where.shift = { status: 'OPEN', venueId: filter.venueId };
+    }
     if (filter.userId) where.userId = filter.userId;
     if (filter.cancelled === '1') where.status = 'CANCELLED';
     if (filter.from || filter.to) {
@@ -613,14 +646,14 @@ export class CashService {
     const [rows, total, sum] = await Promise.all([
       this.prisma.sale.findMany({
         where,
-        include: { lines: true, payments: true, shift: { select: { number: true } } },
+        include: { lines: true, payments: true, shift: { select: { number: true, status: true } } },
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
       }),
       this.prisma.sale.count({ where }),
       this.prisma.sale.aggregate({
-        where: { ...where, status: 'COMPLETED', isBarter: false },
+        where: { AND: [where, { status: 'COMPLETED', isBarter: false }] },
         _sum: { totalTenge: true, refundTenge: true },
         _count: true,
       }),
@@ -650,6 +683,9 @@ export class CashService {
           playerNickname: player?.nickname ?? null,
           playerNicknames: ids.map((id) => playersById.get(id)?.nickname ?? '—'),
           playerPhone: maskPhone(player?.phone, filter.actorRole),
+          canCancel: row.status === 'COMPLETED' && row.refundTenge === 0 &&
+            (filter.actorRole === Role.ADMIN || row.shift?.status === 'OPEN'),
+          canRefund: filter.actorRole === Role.ADMIN && row.status === 'COMPLETED' && !row.isBarter && refundable(row) > 0,
         };
       }),
       meta: { total, page, limit },
@@ -663,12 +699,19 @@ export class CashService {
     };
   }
 
-  async report(shiftId: string) {
+  async report(shiftId: string, actorId: string, role: Role) {
+    const isOwner = role === Role.ADMIN;
     const shift = await this.prisma.cashShift.findUnique({
       where: { id: shiftId },
-      include: { sales: { include: { lines: true, payments: true } }, movements: true },
+      include: {
+        sales: { where: isOwner ? undefined : { operatorId: actorId }, include: { lines: true, payments: true } },
+        movements: { where: isOwner ? undefined : { operatorId: actorId, type: { not: 'EXPENSE' } } },
+      },
     });
     if (!shift) throw new NotFoundException('Смена не найдена');
+    if (!isOwner && (shift.openedById !== actorId || shift.status !== 'OPEN')) {
+      throw new ForbiddenException('Итог доступен для своей открытой смены');
+    }
     const expected = await this.expected(shift.id, shift.openingCash);
     const completed = shift.sales.filter((s) => s.status === 'COMPLETED');
     const unchecked = completed.filter((s) => !s.isBarter && !s.receiptChecked).length;
@@ -692,7 +735,7 @@ export class CashService {
         byMethod,
         cashIn: sum(shift.movements.filter((m) => m.type === 'IN')),
         cashOut: sum(shift.movements.filter((m) => m.type === 'OUT')),
-        expenses: sum(shift.movements.filter((m) => m.type === 'EXPENSE')),
+        ...(isOwner ? { expenses: sum(shift.movements.filter((m) => m.type === 'EXPENSE')) } : {}),
       },
       uncheckedReceipts: unchecked,
       barter: {

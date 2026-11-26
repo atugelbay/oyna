@@ -1,7 +1,8 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 
-const FIFTEEN_MIN = 15 * 60 * 1000;
+const LOCK_MS = 5 * 60 * 1000;
+const MAX_FAILURES = 5;
 
 @Injectable()
 export class RateLimitService {
@@ -20,7 +21,7 @@ export class RateLimitService {
     if (row?.lockedUntil && row.lockedUntil.getTime() > Date.now()) {
       const retryAfterSeconds = Math.ceil((row.lockedUntil.getTime() - Date.now()) / 1000);
       throw new HttpException(
-        { message: 'Вход заблокирован на 15 минут', retryAfterSeconds },
+        { code: 'LOCKED', message: 'Вход временно заблокирован', retryAfterSeconds },
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
@@ -28,28 +29,29 @@ export class RateLimitService {
 
   async recordFailure(key: string) {
     const now = new Date();
-    const row = await this.prisma.authRateLimit.findUnique({ where: { key } });
-    if (!row || (row.lockedUntil && row.lockedUntil <= now)) {
-      const failCount = !row || (row.lockedUntil && row.lockedUntil <= now) ? 1 : row.failCount + 1;
-      const lockedUntil = failCount >= 5 ? new Date(now.getTime() + FIFTEEN_MIN) : null;
-      await this.prisma.authRateLimit.upsert({
-        where: { key },
-        create: { key, failCount, windowStart: now, lockedUntil },
-        update: { failCount, windowStart: now, lockedUntil },
-      });
-      return { locked: failCount >= 5 };
-    }
-    const failCount = row.failCount + 1;
-    const lockedUntil = failCount >= 5 ? new Date(now.getTime() + FIFTEEN_MIN) : row.lockedUntil;
-    await this.prisma.authRateLimit.update({
-      where: { key },
-      data: { failCount, lockedUntil },
-    });
-    return { locked: failCount >= 5 };
+    const [row] = await this.prisma.$queryRaw<{ failCount: number; lockedUntil: Date | null }[]>`
+      INSERT INTO "auth_rate_limits" AS attempts ("key", "failCount", "windowStart", "updatedAt")
+      VALUES (${key}, 1, ${now}, ${now})
+      ON CONFLICT ("key") DO UPDATE SET
+        "failCount" = CASE
+          WHEN attempts."lockedUntil" <= ${now} THEN 1
+          WHEN attempts."lockedUntil" > ${now} THEN attempts."failCount"
+          ELSE attempts."failCount" + 1
+        END,
+        "lockedUntil" = CASE
+          WHEN attempts."lockedUntil" <= ${now} THEN NULL
+          WHEN attempts."lockedUntil" > ${now} THEN attempts."lockedUntil"
+          WHEN attempts."failCount" + 1 >= ${MAX_FAILURES} THEN ${new Date(now.getTime() + LOCK_MS)}
+          ELSE NULL
+        END,
+        "updatedAt" = ${now}
+      RETURNING "failCount", "lockedUntil"
+    `;
+    return { locked: Boolean(row.lockedUntil), attemptsLeft: Math.max(0, MAX_FAILURES - row.failCount) };
   }
 
   async clearFailures(key: string) {
-    await this.prisma.authRateLimit.deleteMany({ where: { key, lockedUntil: null } });
+    await this.prisma.authRateLimit.deleteMany({ where: { key, OR: [{ lockedUntil: null }, { lockedUntil: { lte: new Date() } }] } });
   }
 
   private async hitWindow(key: string, limit: number, windowMs: number, message: string) {

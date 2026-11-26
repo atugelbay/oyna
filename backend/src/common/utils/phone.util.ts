@@ -7,6 +7,10 @@ export function normalizeKzPhone(phone: string): string {
   return ten ? `+7${ten}` : phone.trim();
 }
 
+export function maskPhone(phone: string): string {
+  return `···${phone.replace(/\D/g, '').slice(-4)}`;
+}
+
 export function isKzPhoneE164(phone: string): boolean {
   return /^\+7\d{10}$/.test(phone);
 }

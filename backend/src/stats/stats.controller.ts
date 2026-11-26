@@ -21,6 +21,7 @@ export class StatsController {
   }
 
   @Get('revenue')
+  @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Revenue by source' })
   getRevenue(
     @Query('venueId') venueId?: string,

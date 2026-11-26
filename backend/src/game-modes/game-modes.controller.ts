@@ -45,8 +45,8 @@ export class GameModesController {
   @Post()
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.ADMIN, Role.MANAGER)
-  @ApiOperation({ summary: 'Создать режим (админ / менеджер)' })
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Создать режим (админ)' })
   create(@Body() dto: CreateGameModeDto) {
     return this.gameModesService.create(dto);
   }
@@ -54,7 +54,7 @@ export class GameModesController {
   @Patch(':id')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.ADMIN, Role.MANAGER)
+  @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Обновить режим' })
   update(
     @Param('id', ParseUUIDPipe) id: string,
@@ -66,8 +66,8 @@ export class GameModesController {
   @Delete(':id')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.ADMIN, Role.MANAGER)
-  @ApiOperation({ summary: 'Удалить режим (админ / менеджер)' })
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Удалить режим (админ)' })
   remove(@Param('id', ParseUUIDPipe) id: string) {
     return this.gameModesService.remove(id);
   }

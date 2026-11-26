@@ -16,10 +16,10 @@ export default function ClientLoginPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    venuesService.list().then((data) => {
+    venuesService.listPublic().then((data) => {
       setVenues(data);
       if (data.length > 0) setVenue(data[0].id);
-    });
+    }).catch(() => setError('Не удалось загрузить игровые точки'));
   }, []);
 
   async function handleSubmit(e: FormEvent) {

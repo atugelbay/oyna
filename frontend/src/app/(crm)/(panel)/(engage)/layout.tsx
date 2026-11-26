@@ -6,7 +6,7 @@ const ITEMS = [
   { href: "/month-tournament", label: "Турнир месяца" },
   { href: "/tournaments", label: "Турниры" },
   { href: "/promos", label: "Акции" },
-  { href: "/results", label: "Рейтинг" },
+  { href: "/results", label: "Результаты сеансов" },
 ];
 
 export default function EngageLayout({ children }: { children: React.ReactNode }) {

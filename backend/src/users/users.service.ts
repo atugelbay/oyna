@@ -6,6 +6,8 @@ import {
 } from '@nestjs/common';
 import { Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { almatyDate, almatyParts } from '../domain/rules';
+import { maskPhone } from '../common/utils/phone.util';
 import { UpdateUserDto } from './dto/update-user.dto';
 import {
   parseVisitRules,
@@ -20,7 +22,7 @@ import {
 export class UsersService {
   constructor(private prisma: PrismaService) {}
 
-  async findById(id: string) {
+  async findById(id: string, showPhone = true) {
     const user = await this.prisma.user.findUnique({
       where: { id },
       include: {
@@ -35,15 +37,13 @@ export class UsersService {
     }
 
     const [status] = await this.visitStatuses([user]);
-    return this.formatUser(user, status);
+    return this.formatUser(user, status, showPhone);
   }
 
-  async search(query: string, page = 1, limit = 20, filter?: string) {
+  async search(query: string, page = 1, limit = 20, filter?: string, showPhone = true) {
     const skip = (page - 1) * limit;
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const month = todayStart.getMonth() + 1;
-    const day = todayStart.getDate();
+    const { year, month, day } = almatyParts(new Date());
+    const todayStart = almatyDate(year, month, day);
     const qTrim = (query || '').trim();
 
     if (filter === 'birthdayToday') {
@@ -100,7 +100,7 @@ export class UsersService {
 
       const statuses = await this.visitStatuses(users);
       return {
-        data: users.map((u, i) => this.formatUser(u, statuses[i])),
+        data: users.map((u, i) => this.formatUser(u, statuses[i], showPhone)),
         meta: {
           total,
           page,
@@ -143,7 +143,7 @@ export class UsersService {
 
     const statuses = await this.visitStatuses(users);
     return {
-      data: users.map((u, i) => this.formatUser(u, statuses[i])),
+      data: users.map((u, i) => this.formatUser(u, statuses[i], showPhone)),
       meta: { total, page, limit, pages: Math.ceil(total / limit) || (total ? 1 : 0) },
     };
   }
@@ -182,12 +182,12 @@ export class UsersService {
     });
 
     const [status] = await this.visitStatuses([user]);
-    return this.formatUser(user, status);
+    return this.formatUser(user, status, actorRole === Role.ADMIN || actor?.id === id);
   }
 
   async getStats(venueId?: string) {
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    const { year, month, day } = almatyParts(new Date());
+    const todayStart = almatyDate(year, month, day);
 
     const where: Prisma.UserWhereInput = {
       role: Role.USER,
@@ -195,9 +195,6 @@ export class UsersService {
         ? { sessions: { some: { session: { venueId } } } }
         : {}),
     };
-
-    const month = todayStart.getMonth() + 1;
-    const day = todayStart.getDate();
 
     const venueBirthdaySql = venueId
       ? Prisma.sql`AND EXISTS (
@@ -295,13 +292,13 @@ export class UsersService {
     });
   }
 
-  private formatUser(user: any, status: VisitStatus) {
+  private formatUser(user: any, status: VisitStatus, showPhone: boolean) {
     const sessionsCount = user.sessions?.length ?? 0;
     const balanceSeconds = user.balance?.availableSeconds ?? 0;
 
     return {
       id: user.id,
-      phone: user.phone,
+      phone: showPhone ? user.phone : maskPhone(user.phone),
       nickname: user.nickname,
       name: user.name,
       birthDate: user.birthDate,
