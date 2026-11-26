@@ -298,7 +298,7 @@ export default function DashboardPage() {
               {important.offlineRooms.map((room) => <Notice key={room.roomId} icon={CircleAlert} tone="text-danger" title={`${room.name} без связи ${room.minutes} мин`} detail="Проверить моноблок и Room Agent" />)}
               {important.roomEventsSyncFails.map((room) => <Notice key={room.roomId} icon={CircleAlert} tone="text-danger" title={`${room.name}: журнал игры не уходит в CRM`} detail={room.detail} />)}
               {important.lowStock.map((item) => <Notice key={item.id} icon={Store} tone="text-amber-300" title={`${item.name} на складе: ${item.stockQty} шт.`} detail={`Ниже порога ${item.lowStockAt} шт.`} />)}
-              {important.tournament.leader && <Notice icon={Trophy} tone="text-cyan" title={`Турнир месяца: ${important.tournament.daysLeft} дней до конца`} detail={`Лидер — ${important.tournament.leader.nickname} · ${important.tournament.leader.points} очков`} />}
+              {important.tournament.leader && <Notice icon={Trophy} tone="text-cyan" href="/month-tournament" title={`Турнир месяца: ${important.tournament.daysLeft} ${plural(important.tournament.daysLeft, "день", "дня", "дней")} до конца`} detail={`Лидер — ${important.tournament.leader.nickname} · ${important.tournament.leader.points} очков`} />}
             </ul>
             {!hasImportant && <p className="text-sm text-text-secondary">На сегодня нет уведомлений</p>}
           </section>
@@ -419,8 +419,11 @@ function Metric({ icon: Icon, label, value, href }: { icon: LucideIcon; label: s
   );
 }
 
-function Notice({ icon: Icon, tone, title, detail }: { icon: LucideIcon; tone: string; title: string; detail: string }) {
-  return <li className={`${row} flex min-h-[72px] items-center gap-4`}><Icon className={`shrink-0 ${tone}`} size={21} /><div><p>{title}</p>{detail && <p className="text-sm text-text-secondary">{detail}</p>}</div></li>;
+function Notice({ icon: Icon, tone, title, detail, href }: { icon: LucideIcon; tone: string; title: string; detail: string; href?: string }) {
+  const className = `${row} flex min-h-[72px] items-center gap-4`;
+  const content = <><Icon className={`shrink-0 ${tone}`} size={21} /><div><p>{title}</p>{detail && <p className="text-sm text-text-secondary">{detail}</p>}</div></>;
+  if (href) return <li><Link href={href} className={`${className} hover:bg-bg-card`}>{content}<ChevronRight size={18} className="ml-auto shrink-0 text-text-secondary" /></Link></li>;
+  return <li className={className}>{content}</li>;
 }
 
 function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {

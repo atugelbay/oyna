@@ -44,7 +44,7 @@ export default function TournamentsPage() {
         <td><span className="crm-status" data-color={tournamentStatus[row.status]?.color}>{tournamentStatus[row.status]?.label}</span></td>
         <td><Link className="crm-table-icon" href={`/tournaments/${row.id}`} aria-label={`Открыть ${row.name}`}><ChevronRight size={18} /></Link></td>
       </tr>)}</tbody>
-    </table><p className="crm-table-note">{rows.length ? "Откройте турнир, чтобы посмотреть таблицу мест, команды и матчи." : loading ? "Загрузка…" : "Турниры не найдены"}</p></div>
+    </table><p className="crm-table-note">{rows.length ? "Откройте турнир, чтобы посмотреть таблицу мест, команды и матчи." : loading ? "Загрузка…" : "Командные турниры не найдены"}</p></div>
     {editor && selectedVenueId && <TournamentEditor venueId={selectedVenueId} onClose={() => setEditor(false)} onSaved={() => { setEditor(false); void load(); }} />}
   </>;
 }
