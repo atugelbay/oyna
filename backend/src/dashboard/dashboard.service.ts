@@ -27,7 +27,7 @@ export class DashboardService {
     const now = new Date();
     const today = almatyDayBounds(now);
     const tomorrow = almatyDayBounds(now, 1);
-    const [shift, bookings, tomorrowCount, rooms, important, numbers] = await Promise.all([
+    const [shift, bookings, tomorrowCount, rooms, important, numbers, monthlyTarget] = await Promise.all([
       this.shift(venueId),
       this.bookingsToday(venueId, today, now),
       this.prisma.booking.count({
@@ -36,8 +36,23 @@ export class DashboardService {
       this.rooms(venueId, now),
       this.important(venueId, today, now),
       this.numbers(venueId, today, actor),
+      actor.role === Role.ADMIN ? null : this.monthlyTarget(venueId, actor.id, now),
     ]);
-    return { now, shift, bookings, tomorrowBookings: tomorrowCount, rooms, important, numbers };
+    return { now, shift, bookings, tomorrowBookings: tomorrowCount, rooms, important, numbers, monthlyTarget };
+  }
+
+  private async monthlyTarget(venueId: string, userId: string, now: Date) {
+    const assignment = await this.prisma.staffVenue.findUnique({
+      where: { userId_venueId: { userId, venueId } },
+      select: { id: true },
+    });
+    if (!assignment) return null;
+    const { year, month } = almatyParts(now);
+    const plan = await this.prisma.monthlyPlan.findUnique({
+      where: { venueId_year_month: { venueId, year, month } },
+      select: { planTenge: true },
+    });
+    return plan?.planTenge ?? null;
   }
 
   private async shift(venueId: string) {

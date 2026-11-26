@@ -55,7 +55,7 @@ export function CrmSidebarLayoutProvider({ children }: { children: ReactNode }) 
     });
   }, []);
 
-  const railWidthClass = collapsed ? "md:w-16" : "md:w-[88px]";
+  const railWidthClass = collapsed ? "md:w-16" : "md:w-[104px]";
 
   const value = useMemo(
     () => ({

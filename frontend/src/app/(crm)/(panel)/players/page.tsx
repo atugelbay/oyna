@@ -53,7 +53,7 @@ function PlayersPageContent() {
   const [search, setSearch] = useState("");
   const [segment, setSegment] = useState<"" | Segment>("");
   const [visitStatus, setVisitStatus] = useState<"" | VisitStatus>("");
-  const [listQuickFilter, setListQuickFilter] = useState<ListQuickFilter>("");
+  const [listQuickFilter, setListQuickFilter] = useState<ListQuickFilter>(() => searchParams.get("filter") === "newToday" ? "newToday" : "");
   const [page, setPage] = useState(1);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [editPlayer, setEditPlayer] = useState<Player | null>(null);

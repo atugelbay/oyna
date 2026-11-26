@@ -13,7 +13,7 @@ export function CrmShellLayout({ children }: { children: ReactNode }) {
 
   return (
     <div className="crm-app-shell flex min-h-screen flex-col">
-      <div className="flex h-16 shrink-0 items-stretch overflow-visible">
+      <div className="crm-topbar flex shrink-0 items-center overflow-visible">
         <div
           className={`hidden shrink-0 items-center justify-center md:flex transition-[width] duration-200 ease-out ${railWidthClass}`}
         >
@@ -30,15 +30,15 @@ export function CrmShellLayout({ children }: { children: ReactNode }) {
         </div>
         <div className="flex min-h-0 min-w-0 flex-1 items-center gap-2 overflow-visible px-3 md:gap-6 md:pl-0">
           <CrmBrandWordmark />
+          <CrmShiftStatus />
           <CrmHeader />
         </div>
       </div>
 
-      <CrmShiftStatus />
-      <div className="flex min-h-0 flex-1">
+      <div className="crm-shell-body flex min-h-0 flex-1">
         <CrmSidebar />
         <main className="crm-main-panel min-h-0 min-w-0 flex-1 overflow-hidden">
-          <div className="h-full overflow-auto p-4 pb-24 md:p-6 md:pb-6">{children}</div>
+          <div className="h-full overflow-auto p-4 pb-24 md:p-5">{children}</div>
         </main>
       </div>
     </div>

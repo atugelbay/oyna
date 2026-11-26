@@ -32,15 +32,7 @@ export function CrmBrandWordmark() {
       aria-label="OYNA — главная"
       className="flex shrink-0 items-center transition-opacity hover:opacity-90"
     >
-      <Image
-        src="/brand/oyna-wordmark.png"
-        alt="OYNA"
-        width={220}
-        height={48}
-        className="h-fit w-[123px] object-contain object-left mix-blend-lighten"
-        unoptimized
-        priority
-      />
+      <span aria-hidden="true" className="crm-brand-wordmark" />
     </Link>
   );
 }

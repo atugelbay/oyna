@@ -62,14 +62,14 @@ export function CrmShiftStatus() {
   const { shift } = status;
   const canClose = shift && (user?.role === "ADMIN" || shift.openedById === user?.id);
   return (
-    <div className="flex flex-wrap items-center gap-2 px-4 pb-2 text-sm">
-      <p role="status" className={`rounded-lg px-3 py-2 ${shift ? "bg-success/15 text-success" : "bg-danger/15 text-danger"}`}>
+    <div className="crm-shift flex flex-wrap items-center gap-3 text-sm">
+      <p role="status" className={`rounded-full px-3 py-1.5 ${shift ? "bg-[#141c26] text-text-secondary" : "bg-danger/15 text-danger"}`}>
         {shift
-          ? `Смена №${shift.number}${shift.operatorName ? ` · ${shift.operatorName}` : ""} · с ${shiftTime.format(new Date(shift.openedAt))}`
+          ? <><span className="mr-2 inline-block size-2 rounded-full bg-success" /><strong className="text-text-primary">Смена №{shift.number}</strong>{shift.operatorName ? ` · ${shift.operatorName}` : ""} · с {shiftTime.format(new Date(shift.openedAt))}</>
           : "Смена не открыта · продажи невозможны"}
       </p>
       {(!shift || canClose) && (
-        <Link href={shift ? "/cash#close-shift" : "/cash#open-shift"} className="rounded-lg bg-bg-card px-3 py-2 font-medium text-text-primary hover:bg-white/10">
+        <Link href={shift ? "/cash#close-shift" : "/cash#open-shift"} className={`rounded-full border px-3 py-1 font-medium hover:bg-white/10 ${shift ? "border-danger text-danger" : "border-surface-border text-cyan"}`}>
           {shift ? "Закрыть смену" : "Открыть смену"}
         </Link>
       )}

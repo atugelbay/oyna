@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
+import { Plus } from "lucide-react";
 import { usePathname } from "next/navigation";
 import AssessmentOutlined from "@mui/icons-material/AssessmentOutlined";
 import BadgeOutlined from "@mui/icons-material/BadgeOutlined";
@@ -28,15 +30,27 @@ const NAV_ITEMS = [
 
 export function CrmSidebar() {
   const pathname = usePathname();
+  const [quickOpen, setQuickOpen] = useState(false);
   const { user } = useAuth();
   const { collapsed, railWidthClass } = useCrmSidebarLayout();
 
   return (
-    <aside className={`fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-bg-primary md:static md:z-auto md:shrink-0 md:border-0 md:bg-transparent md:py-2 ${railWidthClass}`}>
+    <aside className={`fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-bg-primary md:static md:z-auto md:shrink-0 md:border-0 md:bg-transparent md:pt-6 ${railWidthClass}`}>
+      <div className="relative mb-8 hidden justify-center md:flex">
+        <button type="button" aria-label="Быстрые действия" aria-expanded={quickOpen}
+          onClick={() => setQuickOpen(!quickOpen)} className="grid size-14 place-items-center rounded-2xl bg-cyan text-bg-primary">
+          <Plus size={21} />
+        </button>
+        {quickOpen && <div className="absolute left-full top-0 z-50 w-44 rounded-xl border border-surface-border bg-bg-secondary p-2 shadow-lg">
+          {[["/cash", "Продажа"], ["/bookings?new=1", "Новая бронь"], ["/sessions-log?filter=interrupted", "Компенсация"]].map(([href, label]) =>
+            <Link key={href} href={href} onClick={() => setQuickOpen(false)} className="block rounded-lg px-3 py-2 text-sm hover:bg-white/10">{label}</Link>
+          )}
+        </div>}
+      </div>
       <nav
         id="crm-sidebar-nav"
         aria-label="Разделы CRM"
-        className="flex w-screen items-center gap-1 overflow-x-auto px-1 py-1 md:w-full md:flex-col md:overflow-y-auto"
+        className="flex w-screen items-center gap-1 overflow-x-auto px-1 py-1 md:w-full md:flex-col md:gap-4 md:overflow-y-auto"
       >
         {NAV_ITEMS.filter((item) => !item.ownerOnly || user?.role === "ADMIN").map(({ href, label, icon: Icon, match }) => {
           const active = match.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));

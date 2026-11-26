@@ -62,7 +62,7 @@ export function CrmHeader() {
 
   return (
     <header className="flex min-w-0 flex-1 items-center justify-end gap-4 py-2 overflow-visible">
-      <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+      <div className="flex min-w-0 items-center gap-4 sm:gap-8">
         <div className="flex min-w-0 items-center gap-2">
           <div className="relative min-w-0" ref={venueMenuRef}>
             <button
@@ -128,11 +128,11 @@ export function CrmHeader() {
             onClick={() => setProfileMenuOpen((o) => !o)}
             aria-expanded={profileMenuOpen}
             aria-haspopup="menu"
-            className={`flex items-center gap-2 rounded-tl-2xl rounded-br-2xl rounded-tr-none rounded-bl-none border border-surface-border/50 px-2 py-1.5 transition-colors hover:bg-white/5 ${
+            className={`crm-profile flex items-center gap-4 rounded-2xl border border-surface-border/70 px-4 py-2.5 transition-colors hover:bg-white/5 ${
               profileMenuOpen ? "bg-white/[0.06]" : ""
             }`}
           >
-            <Avatar sx={{ width: 32, height: 32, bgcolor: "#122A3D", color: "#00E5FF", fontSize: 13, fontWeight: 700 }}>
+            <Avatar sx={{ width: 40, height: 40, bgcolor: "#1ea7ff", color: "#0e141a", fontSize: 13, fontWeight: 700 }}>
               {avatarLetter}
             </Avatar>
             <div className="hidden flex-col items-start text-left sm:flex">

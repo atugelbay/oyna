@@ -13,7 +13,8 @@ import {
 } from 'class-validator';
 
 export class OpenShiftDto {
-  @IsUUID()
+  // Старые точки из сида используют UUID без битов версии и варианта.
+  @IsUUID('loose')
   venueId: string;
 
   @IsInt()
@@ -93,7 +94,8 @@ export class SalePayDto {
 }
 
 export class CreateSaleDto {
-  @IsUUID()
+  // Старые точки из сида используют UUID без битов версии и варианта.
+  @IsUUID('loose')
   venueId: string;
 
   @IsOptional()

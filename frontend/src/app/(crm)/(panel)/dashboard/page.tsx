@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronDown, ChevronRight, Phone } from "lucide-react";
+import { ChevronDown, ChevronRight, Phone, Plus, UserPlus, Play, CalendarDays, TimerReset, Gamepad2, Users, Receipt, CirclePlay, CircleCheck, WifiOff, Cake, Clock, Store, Trophy, CircleAlert, type LucideIcon } from "lucide-react";
 import api from "@/lib/api";
 import { statsService } from "@/services/stats.service";
 import { AddPlayerModal } from "@/components/crm/AddPlayerModal";
@@ -11,11 +11,11 @@ import { readApiUserError } from "@/lib/api-error-message";
 import { useAuth } from "@/lib/auth-context";
 import { useCrmVenue } from "@/lib/venue-context";
 import { bookingStatusLabel } from "@/lib/crm-labels";
+import { almatyToday } from "@/lib/almaty";
 import { formatTenge } from "@/lib/money";
 
-const CHART_COLORS = ["#36D399", "#7AA2FF", "#A78BFA", "#F59E0B", "#FB7185"];
-const panel = "rounded-2xl bg-[#19232E] p-4 sm:p-5";
-const row = "rounded-xl bg-[#141C26] px-4 py-3";
+const panel = "rounded-2xl bg-[#18232d] p-4";
+const row = "rounded-xl bg-[#141c26] px-4 py-3";
 
 type TodayBooking = {
   id: string;
@@ -56,6 +56,7 @@ type Today = {
     lowStock: { id: string; name: string; stockQty: number; lowStockAt: number }[];
     tournament: { daysLeft: number; leader: { nickname: string; points: number } | null };
   };
+  monthlyTarget?: number | null;
   numbers: { scope: "DAY" | "MY_SHIFT"; sales: number; revenue: number };
 };
 
@@ -88,7 +89,7 @@ export default function DashboardPage() {
   const router = useRouter();
   const { user } = useAuth();
   const isAdmin = user?.role?.toUpperCase() === "ADMIN";
-  const { selectedVenueId } = useCrmVenue();
+  const { selectedVenueId, selectedVenue } = useCrmVenue();
   const [today, setToday] = useState<Today | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -98,6 +99,19 @@ export default function DashboardPage() {
   const [roomPickerOpen, setRoomPickerOpen] = useState(false);
   const [tomorrowOpen, setTomorrowOpen] = useState(false);
   const [tomorrow, setTomorrow] = useState<any[] | null>(null);
+
+  const [plan, setPlan] = useState<{ plan: number; fact: number; forecast: number; percent: number | null } | null>(null);
+  const month = almatyToday().slice(0, 7);
+
+  useEffect(() => {
+    setPlan(null);
+    if (!isAdmin || !selectedVenueId) return;
+    const request = new AbortController();
+    api.get("/finance/plan-progress", { params: { venueId: selectedVenueId, month }, signal: request.signal })
+      .then(({ data }) => { if (!request.signal.aborted) setPlan(data); })
+      .catch(() => {});
+    return () => request.abort();
+  }, [isAdmin, selectedVenueId, month]);
 
   const load = useCallback(async () => {
     if (!selectedVenueId) return;
@@ -184,9 +198,9 @@ export default function DashboardPage() {
     );
   }
 
+  const monthLabel = new Intl.DateTimeFormat("ru-RU", { timeZone: "Asia/Almaty", day: "numeric", month: "long" })
+    .formatToParts(new Date()).find((part) => part.type === "month")?.value;
   const { bookings, important, numbers } = today;
-  const sessionsByRoom = (stats?.sessionsByRoom ?? []).map((r, i) => ({ ...r, color: CHART_COLORS[i % CHART_COLORS.length] }));
-  const totalChart = sessionsByRoom.reduce((s, r) => s + r.count, 0);
   const freeRooms = today.rooms.filter((r) => r.status === "FREE");
   const hasImportant =
     important.birthdays.length > 0 ||
@@ -197,236 +211,141 @@ export default function DashboardPage() {
     important.tournament.leader != null;
 
   return (
-    <div className="space-y-4 text-text-primary">
-      {error ? <p className="text-sm text-danger">{error}</p> : null}
+    <div className="crm-dashboard text-text-primary">
+      <header>
+        <h1 className="text-[28px] font-medium leading-tight">Сегодня</h1>
+        <p className="text-xs font-medium tracking-wide text-text-secondary">
+          {new Intl.DateTimeFormat("ru-RU", { timeZone: "Asia/Almaty", weekday: "long", day: "numeric", month: "long" }).format(new Date())}
+          {selectedVenue?.name && ` · ${selectedVenue.name}`}
+        </p>
+      </header>
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
 
-      {/* Быстрые кнопки */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-        <QuickButton label="Продажа" href="/cash" primary />
-        <QuickButton label="Новый игрок" onClick={() => setAddPlayerOpen(true)} />
-        <QuickButton label="Запустить комнату" onClick={() => setRoomPickerOpen(true)} />
-        <QuickButton label="Новая бронь" href="/bookings?new=1" />
-        <QuickButton label="Компенсация" href="/sessions-log?filter=interrupted" />
+      <div className="crm-dashboard-actions">
+        <QuickButton icon={Plus} label="Продажа" href="/cash" primary />
+        <QuickButton icon={UserPlus} label="Новый игрок" onClick={() => setAddPlayerOpen(true)} />
+        <QuickButton icon={Play} label="Запустить комнату" onClick={() => setRoomPickerOpen(true)} />
+        <QuickButton icon={CalendarDays} label="Новая бронь" href="/bookings?new=1" />
+        <QuickButton icon={TimerReset} label="Компенсация" href="/sessions-log?filter=interrupted" />
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="space-y-4 lg:col-span-7">
-          {/* Брони сегодня */}
-          <section className={panel}>
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-base font-semibold">Брони сегодня</h2>
-              <Link href="/bookings" className="text-xs text-cyan">
-                Все брони
-              </Link>
-            </div>
-            {bookings.length === 0 ? (
-              <p className="text-sm text-text-secondary">Сегодня броней нет</p>
-            ) : (
-              <div className="space-y-2">
-                {bookings.map((b) => (
-                  <article
-                    key={b.id}
-                    className={`${row} ${b.soon && b.status !== "ARRIVED" ? "ring-2 ring-amber-400" : ""}`}
-                  >
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <p className="font-semibold">
-                        <span className="tabular-nums">{time(b.startsAt)}</span> · {b.packageName} · {b.people}{" "}
-                        {plural(b.people, "гость", "гостя", "гостей")}
-                      </p>
-                      <span className="text-xs text-text-secondary">{bookingStatusLabel(b.status)}</span>
-                    </div>
-                    <p className="text-sm text-text-secondary">
-                      {b.contactName} · {b.contactPhone}
-                    </p>
-                    <p className="text-sm">
-                      Предоплата {formatTenge(b.paidTenge)} · остаток{" "}
-                      <b className={b.remainingTenge > 0 ? "text-amber-300" : "text-success"}>{formatTenge(b.remainingTenge)}</b>
-                    </p>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {b.status !== "ARRIVED" && b.status !== "COMPLETED" ? (
-                        <button
-                          type="button"
-                          disabled={busyId === b.id}
-                          onClick={() => void guestsArrived(b.id)}
-                          className="min-h-10 rounded-lg bg-cyan px-3 text-sm font-medium text-black disabled:opacity-50"
-                        >
-                          Гости пришли
-                        </button>
-                      ) : null}
-                      {b.remainingTenge > 0 ? (
-                        <Link href={`/cash?booking=${b.id}`} className="inline-flex min-h-10 items-center rounded-lg bg-bg-card px-3 text-sm">
-                          {b.due.kind === "PREPAY" ? "Принять предоплату" : "Принять доплату"}
-                        </Link>
-                      ) : null}
-                      <a
-                        href={`tel:${b.contactPhone.replace(/[^\d+]/g, "")}`}
-                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-bg-card px-3 text-sm"
-                      >
-                        <Phone className="h-4 w-4" /> Позвонить
-                      </a>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-            {today.tomorrowBookings > 0 ? (
-              <div className="mt-3">
-                <button type="button" onClick={() => void toggleTomorrow()} className="flex items-center gap-1 text-sm text-text-secondary">
-                  {tomorrowOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                  Завтра: {today.tomorrowBookings} {plural(today.tomorrowBookings, "бронь", "брони", "броней")}
-                </button>
-                {tomorrowOpen ? (
-                  <div className="mt-2 space-y-1 text-sm">
-                    {tomorrow == null ? (
-                      <p className="text-text-secondary">Загрузка…</p>
-                    ) : (
-                      tomorrow.map((b) => (
-                        <p key={b.id}>
-                          {time(b.startsAt)} · {b.packageName} · {b.people} чел · {b.contactName}
-                        </p>
-                      ))
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </section>
+      <div className="crm-dashboard-metrics">
+        <Metric icon={Gamepad2} href="/sessions-log" label="Сеансов" value={stats?.totalSessions ?? "—"} />
+        <Metric icon={Users} href="/sessions-log" label="Посетителей" value={stats?.totalPlayers ?? "—"} />
+        <Metric icon={UserPlus} href="/players?filter=newToday" label="Новых игроков" value={stats ? `+${stats.newPlayers}` : "—"} />
+        <Metric icon={Receipt} href={numbers.scope === "DAY" ? "/finance" : "/payments"} label={numbers.scope === "DAY" ? "Выручка дня" : "Мои продажи за смену"} value={formatTenge(numbers.revenue)} />
+      </div>
 
-          {/* Комнаты сейчас */}
+      {isAdmin && plan && (
+        <section className={panel}>
+          <h2 className="crm-dashboard-section-title">План {monthLabel}</h2>
+          <dl className="mt-6 flex flex-wrap gap-x-6 gap-y-3">
+            {[
+              ["План", formatTenge(plan.plan)],
+              ["Факт на сегодня", formatTenge(plan.fact)],
+              ["Прогноз по темпу", formatTenge(plan.forecast)],
+              ["Выполнение", plan.percent == null ? "—" : `${plan.percent}%`],
+            ].map(([label, value]) => (
+              <div key={label}><dt className="text-xs tracking-wide text-text-secondary">{label}</dt><dd className="mt-1 font-medium">{value}</dd></div>
+            ))}
+          </dl>
+          <progress aria-label="Выполнение плана" className="crm-dashboard-progress" max={100} value={Math.max(0, Math.min(100, plan.percent ?? 0))} />
+        </section>
+      )}
+
+      {!isAdmin && today.monthlyTarget != null && (
+        <section className={panel}>
+          <h2 className="crm-dashboard-section-title">План {monthLabel}</h2>
+          <dl className="mt-6 flex flex-wrap gap-6">
+            <div><dt className="text-xs tracking-wide text-text-secondary">План точки</dt><dd className="mt-1 font-medium">{formatTenge(today.monthlyTarget)}</dd></div>
+            <div><dt className="text-xs tracking-wide text-text-secondary">Мои продажи за смену</dt><dd className="mt-1 font-medium">{formatTenge(numbers.revenue)}</dd></div>
+          </dl>
+        </section>
+      )}
+
+      <div className="crm-dashboard-columns">
+        <div className="min-w-0 space-y-5">
           <section className={panel}>
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-base font-semibold">Комнаты сейчас</h2>
-              <Link href="/live" className="text-xs text-cyan">
-                В зал
-              </Link>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {today.rooms.map((r) => {
-                const left = r.remainingSeconds != null ? Math.max(0, r.remainingSeconds - (r.paused ? 0 : tick)) : null;
+            <h2 className="crm-dashboard-section-title mb-5">Комнаты сейчас</h2>
+            <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+              {today.rooms.map((room) => {
+                const left = room.remainingSeconds == null ? null : Math.max(0, room.remainingSeconds - (room.paused ? 0 : tick));
+                const offline = room.status === "OFFLINE";
+                const free = room.status === "FREE";
+                const offlineMinutes = important.offlineRooms.find((entry) => entry.roomId === room.roomId)?.minutes;
+                const Icon = offline ? WifiOff : free ? CircleCheck : CirclePlay;
                 return (
-                  <Link
-                    key={r.roomId}
-                    href="/live"
-                    className={`${row} block hover:bg-white/5 ${r.status === "OFFLINE" ? "ring-1 ring-danger/60" : ""}`}
-                  >
-                    <p className="font-semibold">{r.name}</p>
-                    <p
-                      className={`text-sm ${
-                        r.status === "FREE" ? "text-success" : r.status === "OFFLINE" ? "text-danger" : "text-cyan"
-                      }`}
-                    >
-                      {r.status === "FREE"
-                        ? "Свободна"
-                        : r.status === "OFFLINE"
-                          ? "Нет связи"
-                          : `Идёт игра${left != null ? ` · ${mmss(left)} осталось` : ""}${r.paused ? " · пауза" : ""}`}
-                    </p>
-                    {r.status === "BUSY" ? (
-                      <p className="text-xs text-text-secondary">
-                        {r.players} {plural(r.players, "игрок", "игрока", "игроков")}
-                      </p>
-                    ) : null}
+                  <Link key={room.roomId} href="/live" className={`crm-dashboard-room ${offline ? "crm-dashboard-room-offline" : ""}`}>
+                    <Icon size={18} className={offline ? "" : free ? "text-cyan" : "text-success"} />
+                    <div className="min-w-0">
+                      <p className="text-xs tracking-wide opacity-80">{room.name}</p>
+                      <p className={`mt-1 font-medium ${free ? "text-cyan" : ""}`}>{offline ? "Нет связи" : free ? "Свободна" : room.paused ? "Пауза" : left == null ? "Идёт игра" : mmss(left)}</p>
+                      <p className="mt-1 text-xs opacity-80">{offline ? `${offlineMinutes != null ? `${offlineMinutes} мин · ` : ""}Проверить моноблок` : free ? "Готова к запуску" : `Идёт игра · ${room.players} ${plural(room.players, "игрок", "игрока", "игроков")}`}</p>
+                    </div>
+                    <ChevronRight size={18} className="opacity-80" />
                   </Link>
                 );
               })}
+              {!today.rooms.length && <p className="text-sm text-text-secondary">Комнат пока нет</p>}
             </div>
           </section>
-        </div>
 
-        <div className="space-y-4 lg:col-span-5">
-          {/* Важное сегодня */}
-          {hasImportant ? (
-            <section className={panel}>
-              <h2 className="mb-3 text-base font-semibold">Важное сегодня</h2>
-              <ul className="space-y-2 text-sm">
-                {important.offlineRooms.map((r) => (
-                  <li key={r.roomId} className={`${row} text-danger`}>
-                    {r.name}: нет связи {r.minutes} мин
-                  </li>
-                ))}
-                {important.roomEventsSyncFails.map((r) => (
-                  <li key={r.roomId} className={`${row} text-danger`}>
-                    {r.name}: журнал игры не уходит в CRM {r.minutes > 0 ? `${r.minutes} мин` : "сейчас"}
-                    {r.detail ? (
-                      <span className="mt-1 block text-xs text-text-secondary">{r.detail}</span>
-                    ) : null}
-                  </li>
-                ))}
-                {important.birthdays.length > 0 ? (
-                  <li className={row}>
-                    🎂 День рождения: {important.birthdays.map((b) => `${b.nickname} (${b.age})`).join(", ")}
-                  </li>
-                ) : null}
-                {important.expiringMinutes.length > 0 ? (
-                  <li className={row}>
-                    <p className="mb-1">Сгорают сегодня — напомните:</p>
-                    {important.expiringMinutes.slice(0, 8).map((e) => (
-                      <p key={e.userId} className="text-text-secondary">
-                        {e.nickname} · {e.minutes} мин до {time(e.expiresAt)}
-                      </p>
-                    ))}
-                  </li>
-                ) : null}
-                {important.lowStock.map((i) => (
-                  <li key={i.id} className={`${row} text-amber-300`}>
-                    {i.name}: осталось {i.stockQty} шт. (порог {i.lowStockAt})
-                  </li>
-                ))}
-                {important.tournament.leader ? (
-                  <li className={row}>
-                    Турнир месяца: до конца {important.tournament.daysLeft}{" "}
-                    {plural(important.tournament.daysLeft, "день", "дня", "дней")}, лидер{" "}
-                    <b>{important.tournament.leader.nickname}</b> ({important.tournament.leader.points})
-                  </li>
-                ) : null}
-              </ul>
-            </section>
-          ) : null}
-
-          {/* Цифры дня */}
           <section className={panel}>
-            <h2 className="mb-3 text-base font-semibold">Цифры дня</h2>
-            <div className="flex flex-wrap items-center gap-4">
-              <div>
-                <p className="text-xs text-text-secondary">Сеансов</p>
-                <p className="text-3xl font-bold tabular-nums">{stats?.totalSessions ?? 0}</p>
-              </div>
-              <DonutChart data={sessionsByRoom} total={totalChart} />
-              <div className="flex flex-col gap-1 text-xs text-[#D5E6F7]">
-                {sessionsByRoom.map((r) => (
-                  <span key={r.roomId ?? r.name} className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: r.color }} />
-                    {r.name}: <b>{r.count}</b>
-                  </span>
-                ))}
-              </div>
-            </div>
-            <div className="mt-4 grid grid-cols-2 gap-2 text-sm">
-              <div className={row}>
-                <p className="text-xs text-text-secondary">Посетители</p>
-                <p className="text-xl font-bold tabular-nums">{stats?.totalPlayers ?? 0}</p>
-              </div>
-              <div className={row}>
-                <p className="text-xs text-text-secondary">Новые игроки</p>
-                <p className="text-xl font-bold tabular-nums">+{stats?.newPlayers ?? 0}</p>
-              </div>
-              <div className={`${row} col-span-2`}>
-                <p className="text-xs text-text-secondary">
-                  {numbers.scope === "DAY" ? "Выручка дня" : "Мои продажи за смену"}
-                </p>
-                <p className="text-xl font-bold tabular-nums">
-                  {formatTenge(numbers.revenue)}{" "}
-                  <span className="text-sm font-normal text-text-secondary">
-                    · {numbers.sales} {plural(numbers.sales, "продажа", "продажи", "продаж")}
-                  </span>
-                </p>
-              </div>
-            </div>
-            {isAdmin ? null : (
-              <p className="mt-2 text-xs text-text-muted">Выручку за день видит владелец</p>
-            )}
+            <h2 className="crm-dashboard-section-title mb-5">Важное сегодня</h2>
+            <ul className="space-y-1">
+              {!!important.birthdays.length && <Notice icon={Cake} tone="text-indigo-400" title={`${important.birthdays.length} ${plural(important.birthdays.length, "день рождения", "дня рождения", "дней рождения")}`} detail={important.birthdays.map((b) => b.nickname).join(", ")} />}
+              {!!important.expiringMinutes.length && <Notice icon={Clock} tone="text-amber-300" title="Сгорают минуты сегодня" detail={important.expiringMinutes.slice(0, 8).map((e) => `${e.nickname} ${e.minutes} мин до ${time(e.expiresAt)}`).join(", ")} />}
+              {important.offlineRooms.map((room) => <Notice key={room.roomId} icon={CircleAlert} tone="text-danger" title={`${room.name} без связи ${room.minutes} мин`} detail="Проверить моноблок и Room Agent" />)}
+              {important.roomEventsSyncFails.map((room) => <Notice key={room.roomId} icon={CircleAlert} tone="text-danger" title={`${room.name}: журнал игры не уходит в CRM`} detail={room.detail} />)}
+              {important.lowStock.map((item) => <Notice key={item.id} icon={Store} tone="text-amber-300" title={`${item.name} на складе: ${item.stockQty} шт.`} detail={`Ниже порога ${item.lowStockAt} шт.`} />)}
+              {important.tournament.leader && <Notice icon={Trophy} tone="text-cyan" title={`Турнир месяца: ${important.tournament.daysLeft} дней до конца`} detail={`Лидер — ${important.tournament.leader.nickname} · ${important.tournament.leader.points} очков`} />}
+            </ul>
+            {!hasImportant && <p className="text-sm text-text-secondary">На сегодня нет уведомлений</p>}
           </section>
         </div>
+
+        <section className="min-w-0 self-start overflow-hidden rounded-2xl bg-[#18232d]">
+          <div className="flex items-center justify-between gap-3 p-4">
+            <h2 className="crm-dashboard-section-title">Брони на сегодня</h2>
+            <Link href="/bookings" className="text-sm font-medium text-cyan">Все брони</Link>
+          </div>
+          {!bookings.length ? <p className="p-4 text-sm text-text-secondary">Сегодня броней нет</p> : (
+            <>
+              <div className="crm-dashboard-booking-head crm-dashboard-booking-grid" aria-hidden="true"><span>Время</span><span>Гость</span><span>Остаток</span><span>Статус</span></div>
+              {bookings.map((booking) => {
+                const arrived = booking.status === "ARRIVED";
+                const unpaid = !booking.paidTenge && booking.due.kind === "PREPAY";
+                const soon = booking.soon && !arrived;
+                const status = arrived ? "Пришли" : soon ? "Скоро начнётся" : unpaid ? "Нет предоплаты" : booking.status === "CONFIRMED" ? "Ожидаем" : bookingStatusLabel(booking.status);
+                return (
+                  <details key={booking.id} className={`crm-dashboard-booking ${soon ? "crm-dashboard-booking-soon" : ""}`}>
+                    <summary className="crm-dashboard-booking-grid">
+                      <strong className="font-medium tabular-nums">{time(booking.startsAt)}</strong>
+                      <span className="min-w-0 break-words">{booking.contactName} · {booking.contactPhone}<small>{booking.packageName} · {booking.people} {plural(booking.people, "гость", "гостя", "гостей")}</small></span>
+                      <span className={unpaid ? "text-amber-300" : ""}>{formatTenge(booking.remainingTenge)}<small>{booking.paidTenge ? `предоплата ${formatTenge(booking.paidTenge)}` : "без предоплаты"}</small></span>
+                      <span className={`font-medium ${arrived ? "text-success" : soon ? "text-cyan" : unpaid ? "text-amber-300" : "text-text-secondary"}`}><span className="mr-1.5 inline-block size-2 rounded-full bg-current" />{status}</span>
+                      <ChevronRight size={17} className="text-text-secondary" />
+                    </summary>
+                    <div className="flex flex-wrap gap-2 px-4 pb-3 text-sm">
+                      {!arrived && booking.status !== "COMPLETED" && <button type="button" disabled={busyId === booking.id} onClick={() => void guestsArrived(booking.id)} className="rounded-lg bg-cyan px-3 py-2 font-medium text-black disabled:opacity-50">Гости пришли</button>}
+                      {booking.remainingTenge > 0 && <Link href={`/cash?booking=${booking.id}`} className="rounded-lg bg-bg-card px-3 py-2">{booking.due.kind === "PREPAY" ? "Принять предоплату" : "Принять доплату"}</Link>}
+                      <a href={`tel:${booking.contactPhone.replace(/[^\d+]/g, "")}`} className="inline-flex items-center gap-2 rounded-lg bg-bg-card px-3 py-2"><Phone size={16} />Позвонить</a>
+                    </div>
+                  </details>
+                );
+              })}
+            </>
+          )}
+          {today.tomorrowBookings > 0 && (
+            <div className="border-t border-white/5">
+              <button type="button" aria-expanded={tomorrowOpen} onClick={() => void toggleTomorrow()} className="flex w-full items-center justify-between px-4 py-4 text-sm font-medium">
+                Завтра · {today.tomorrowBookings} {plural(today.tomorrowBookings, "бронь", "брони", "броней")}
+                <ChevronDown size={17} className={tomorrowOpen ? "rotate-180 text-text-secondary" : "text-text-secondary"} />
+              </button>
+              {tomorrowOpen && <div className="space-y-2 px-4 pb-4 text-sm">{tomorrow == null ? "Загрузка…" : tomorrow.map((booking) => <p key={booking.id}>{time(booking.startsAt)} · {booking.packageName} · {booking.people} чел · {booking.contactName}</p>)}</div>}
+            </div>
+          )}
+        </section>
       </div>
 
       <AddPlayerModal
@@ -483,22 +402,25 @@ export default function DashboardPage() {
   );
 }
 
-function QuickButton({ label, href, onClick, primary }: { label: string; href?: string; onClick?: () => void; primary?: boolean }) {
-  const cls = `flex min-h-14 items-center justify-center rounded-xl px-3 text-center text-sm font-semibold transition-opacity hover:opacity-90 ${
-    primary ? "bg-cyan text-black" : "bg-[#19232E] text-white"
-  }`;
-  if (href) {
-    return (
-      <Link href={href} className={cls}>
-        {label}
-      </Link>
-    );
-  }
+function QuickButton({ icon: Icon, label, href, onClick, primary }: { icon: LucideIcon; label: string; href?: string; onClick?: () => void; primary?: boolean }) {
+  const content = <><span className={`crm-dashboard-action-icon ${primary ? "crm-dashboard-action-primary" : ""}`}><Icon size={30} /></span>{label}</>;
+  return href
+    ? <Link href={href} className="crm-dashboard-action">{content}</Link>
+    : <button type="button" className="crm-dashboard-action" onClick={onClick}>{content}</button>;
+}
+
+function Metric({ icon: Icon, label, value, href }: { icon: LucideIcon; label: string; value: string | number; href: string }) {
   return (
-    <button type="button" onClick={onClick} className={cls}>
-      {label}
-    </button>
+    <Link href={href} className="crm-dashboard-metric">
+      <Icon size={20} className="text-text-secondary" />
+      <span><span className="block text-xs tracking-wide text-text-secondary">{label}</span><strong className="mt-1 block text-2xl font-medium tabular-nums">{value}</strong></span>
+      <ChevronRight size={18} className="ml-auto text-text-secondary" />
+    </Link>
   );
+}
+
+function Notice({ icon: Icon, tone, title, detail }: { icon: LucideIcon; tone: string; title: string; detail: string }) {
+  return <li className={`${row} flex min-h-[72px] items-center gap-4`}><Icon className={`shrink-0 ${tone}`} size={21} /><div><p>{title}</p>{detail && <p className="text-sm text-text-secondary">{detail}</p>}</div></li>;
 }
 
 function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
@@ -514,39 +436,5 @@ function Dialog({ title, onClose, children }: { title: string; onClose: () => vo
         {children}
       </div>
     </div>
-  );
-}
-
-const CIRCLE_LENGTH = 2 * Math.PI * 40;
-
-function DonutChart({ data, total, size = 72 }: { data: { name: string; count: number; color: string }[]; total: number; size?: number }) {
-  let offset = 0;
-  const segments = data.map((d) => {
-    const pct = total ? (d.count / total) * 100 : 0;
-    const segment = { ...d, pct, offset };
-    offset += pct;
-    return segment;
-  });
-  return (
-    <svg width={size} height={size} viewBox="0 0 100 100" className="shrink-0" aria-hidden>
-      <circle cx="50" cy="50" r="40" fill="none" stroke="#2A3A4B" strokeWidth="16" />
-      {segments.map((seg, i) => {
-        const dash = (seg.pct / 100) * CIRCLE_LENGTH;
-        return (
-          <circle
-            key={i}
-            cx="50"
-            cy="50"
-            r="40"
-            fill="none"
-            stroke={seg.color}
-            strokeWidth="16"
-            strokeDasharray={`${dash} ${CIRCLE_LENGTH - dash}`}
-            strokeDashoffset={-((seg.offset / 100) * CIRCLE_LENGTH)}
-            transform="rotate(-90 50 50)"
-          />
-        );
-      })}
-    </svg>
   );
 }
