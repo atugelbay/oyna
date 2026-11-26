@@ -195,6 +195,28 @@ export class MinuteLedgerService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  async revokeSaleMinutes(tx: Prisma.TransactionClient, saleId: string, reason: string, actorId: string, requireUnplayed = false) {
+    const ids = await tx.minuteGrant.findMany({ where: { transactionId: saleId }, distinct: ['userId'], select: { userId: true } });
+    const userIds = ids.map((row) => row.userId).sort();
+    for (const userId of userIds) await this.lockBalance(tx, userId);
+    if (requireUnplayed && await tx.minuteEntry.count({ where: { type: 'DEBIT', grant: { transactionId: saleId } } })) {
+      throw new BadRequestException('Часть минут уже сыграна. Оформите возврат.');
+    }
+    const grants = await tx.minuteGrant.findMany({ where: { transactionId: saleId, remainingSeconds: { gt: 0 } } });
+    let seconds = 0;
+    for (const grant of grants) {
+      await tx.minuteGrant.update({ where: { id: grant.id }, data: { remainingSeconds: 0 } });
+      await tx.minuteEntry.create({ data: { userId: grant.userId, grantId: grant.id, type: MinuteEntryType.CANCEL,
+        seconds: grant.remainingSeconds, reason, createdById: actorId } });
+      seconds += grant.remainingSeconds;
+    }
+    for (const userId of userIds) {
+      if (!(await this.isBlocked(tx, userId))) await this.expireUser(tx, userId, new Date());
+      await this.syncBalance(tx, userId);
+    }
+    return Math.floor(seconds / 60);
+  }
+
   async launchPaidExpiry(actorId: string) {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + PAID_TTL_MS);

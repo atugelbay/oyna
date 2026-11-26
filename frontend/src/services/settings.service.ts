@@ -113,8 +113,8 @@ export const settingsService = {
     return data;
   },
 
-  async createCrmRole(label: string) {
-    const { data } = await api.post("/settings/roles", { label });
+  async createCrmRole(label: string, enabledPermissions?: string[]) {
+    const { data } = await api.post("/settings/roles", { label, enabledPermissions });
     return data as { createdRole: string; roles: unknown[] };
   },
 

@@ -1,5 +1,7 @@
 "use client";
 
+import { CrmDrawer } from "./CrmDrawer";
+import { CrmField } from "./CrmSection";
 import { FormEvent, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Input, Button } from "@/components/ui";
@@ -27,6 +29,7 @@ interface RoleLabelModalProps {
   /** После переименования / сброса подписи */
   onSaved: () => void;
   /** После создания: обновлённый список ролей и id новой строки */
+  permissions?: { key: string; label: string }[];
   onCrmRoleProvisioned?: (createdRole: string, roles: unknown[]) => void;
 }
 
@@ -42,9 +45,11 @@ export function RoleLabelModal({
   onClose,
   onSaved,
   onCrmRoleProvisioned,
+  permissions = [],
 }: RoleLabelModalProps) {
   const [mounted, setMounted] = useState(false);
   const [label, setLabel] = useState("");
+  const [enabled, setEnabled] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,6 +65,7 @@ export function RoleLabelModal({
     setSubmitting(false);
     if (state.kind === "create") {
       setLabel("");
+      setEnabled([]);
       return;
     }
     if (state.kind === "rename") {
@@ -87,7 +93,7 @@ export function RoleLabelModal({
     setError(null);
     setSubmitting(true);
     try {
-      const data = await settingsService.createCrmRole(trimmed);
+      const data = await settingsService.createCrmRole(trimmed, enabled);
       const role = data?.createdRole as string | undefined;
       const list = data?.roles;
       if (role && Array.isArray(list)) {
@@ -151,71 +157,19 @@ export function RoleLabelModal({
   if (!mounted || !open) return null;
 
   if (state.kind === "create") {
-    const titleId = "role-label-create-title";
-    return createPortal(
-      <div className="fixed inset-0 z-[200] h-[100dvh] w-full max-w-[100vw]">
-        <button
-          type="button"
-          className="absolute inset-0 h-full min-h-[100dvh] w-full border-0 bg-black/25 p-0 backdrop-blur-xl"
-          onClick={onClose}
-          aria-label="Закрыть"
-        />
-        <div
-          className="absolute bottom-0 left-1/2 top-0 z-10 flex w-full max-w-xl -translate-x-1/2 flex-col bg-[#141C26] shadow-none"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          onClick={(ev) => ev.stopPropagation()}
-        >
-          <div
-            className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
-            style={{ paddingTop: "max(1.5rem, calc(env(safe-area-inset-top, 0px) + 0.75rem))" }}
-          >
-            <div className="mx-auto my-auto flex w-full max-w-md flex-col gap-6 px-6 pb-10 pt-4">
-              <div className="flex shrink-0 items-center gap-3">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-surface-border text-white transition-colors hover:bg-white/5"
-                  aria-label="Назад"
-                >
-                  <BackIcon />
-                </button>
-                <h2 id={titleId} className="text-lg font-semibold text-white">
-                  Новая роль
-                </h2>
-              </div>
-
-              <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-                <p className="text-sm text-text-secondary">
-                  Создаётся отдельная CRM-роль со своими правами и кодом входа (не больше{" "}
-                  <span className="text-text-primary font-medium">5</span> штук).
-                </p>
-
-                <Input
-                  label="Наименование роли"
-                  value={label}
-                  onChange={(e) => setLabel(e.target.value)}
-                  placeholder="Например, Кассир"
-                />
-
-                {error ? <p className="text-danger text-sm">{error}</p> : null}
-
-                <Button
-                  type="submit"
-                  disabled={submitting}
-                  className="mt-2 inline-flex w-full items-center justify-center gap-2"
-                >
-                  <CheckIcon />
-                  {submitting ? "Создание…" : "Добавить роль"}
-                </Button>
-              </form>
-            </div>
-          </div>
-        </div>
-      </div>,
-      document.body,
-    );
+    return <CrmDrawer title="Новая роль" onClose={onClose} footer={<button className="crm-cash-cta" type="submit" form="role-create" disabled={submitting || !label.trim()}>Создать роль</button>}>
+      <form id="role-create" className="crm-drawer-stack" onSubmit={handleSubmit}>
+        <CrmField label="Название роли"><input required maxLength={80} value={label} onChange={(e) => setLabel(e.target.value)} /></CrmField>
+        <section><h3 className="crm-field-heading">Права доступа</h3>
+          {permissions.map((permission) => <div className="crm-drawer-row" key={permission.key}>
+            <span>{permission.label}</span>
+            <button type="button" role="switch" className="crm-toggle" aria-label={permission.label} aria-checked={enabled.includes(permission.key)}
+              onClick={() => setEnabled((current) => current.includes(permission.key) ? current.filter((key) => key !== permission.key) : [...current, permission.key])} />
+          </div>)}
+        </section>
+        {error && <p role="alert" className="text-danger">{error}</p>}
+      </form>
+    </CrmDrawer>;
   }
 
   if (state.kind !== "rename") return null;

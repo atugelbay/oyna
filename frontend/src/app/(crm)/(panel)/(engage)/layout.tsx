@@ -1,19 +1,17 @@
 "use client";
 
-import { SectionSwitch } from "@/components/crm/SectionSwitch";
+import { usePathname } from "next/navigation";
+import { CrmSection } from "@/components/crm/CrmSection";
 
-const ITEMS = [
-  { href: "/month-tournament", label: "Турнир месяца" },
+const tabs = [
   { href: "/tournaments", label: "Турниры" },
   { href: "/promos", label: "Акции" },
-  { href: "/results", label: "Результаты сеансов" },
 ];
 
-export default function EngageLayout({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="space-y-6">
-      <SectionSwitch label="События" items={ITEMS} />
-      {children}
-    </div>
-  );
+export default function Layout({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+
+
+  if (/^[/]tournaments[/](?!new$)[^/]+$/.test(pathname)) return children;
+  return <CrmSection title="События" tabs={tabs}>{children}</CrmSection>;
 }

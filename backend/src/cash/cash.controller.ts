@@ -1,9 +1,9 @@
-import { Body, Controller, Get, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CashService } from './cash.service';
-import { CancelSaleDto, CashMoveDto, CatalogDto, CloseShiftDto, CreateSaleDto, OpenShiftDto, RefundSaleDto } from './dto';
+import { BarterContractDto, CancelSaleDto, CashMoveDto, CatalogDto, CatalogStockDto, CloseShiftDto, CreateSaleDto, OpenShiftDto, RefundSaleDto } from './dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards';
 import { CurrentUser, Roles } from '../common/decorators';
@@ -32,6 +32,12 @@ export class CashController {
     @CurrentUser('role') role: Role,
   ) {
     return this.cash.closeShift(id, dto, actorId, role);
+  }
+
+  @Get('shifts/opening-context')
+  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
+  openingContext(@Query('venueId') venueId: string, @CurrentUser('id') actorId: string, @CurrentUser('role') role: Role) {
+    return this.cash.openingContext(venueId, actorId, role);
   }
 
   @Get('shifts/current')
@@ -199,6 +205,24 @@ export class CashController {
     return this.cash.move(id, dto, operatorId, role);
   }
 
+  @Get('barter-contracts')
+  @Roles(Role.ADMIN)
+  barterContracts(@Query('venueId') venueId: string) {
+    return this.cash.barterContracts(venueId);
+  }
+
+  @Post('barter-contracts')
+  @Roles(Role.ADMIN)
+  createBarterContract(@Body() dto: BarterContractDto, @CurrentUser('id') actorId: string) {
+    return this.cash.saveBarterContract(dto, actorId);
+  }
+
+  @Patch('barter-contracts/:id')
+  @Roles(Role.ADMIN)
+  updateBarterContract(@Param('id') id: string, @Body() dto: BarterContractDto, @CurrentUser('id') actorId: string) {
+    return this.cash.saveBarterContract(dto, actorId, id);
+  }
+
   @Get('catalog')
   @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
   catalog(@Query('venueId') venueId?: string) {
@@ -209,6 +233,18 @@ export class CashController {
   @Roles(Role.ADMIN)
   createItem(@Body() dto: CatalogDto) {
     return this.cash.createItem(dto);
+  }
+
+  @Patch('catalog/:id')
+  @Roles(Role.ADMIN)
+  updateItem(@Param('id') id: string, @Body() dto: CatalogDto, @CurrentUser('id') actorId: string) {
+    return this.cash.updateItem(id, dto, actorId);
+  }
+
+  @Post('catalog/:id/stock')
+  @Roles(Role.ADMIN)
+  adjustStock(@Param('id') id: string, @Body() dto: CatalogStockDto, @CurrentUser('id') actorId: string) {
+    return this.cash.adjustStock(id, dto, actorId);
   }
 
   @Post('catalog/water')

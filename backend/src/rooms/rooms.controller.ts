@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -11,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
+import { LobbyQrService } from '../station/lobby-qr.service';
 import { RoomsService } from './rooms.service';
 import { CreateRoomDto } from './dto/create-room.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
@@ -22,7 +24,7 @@ import { Roles } from '../common/decorators';
 @ApiTags('Rooms')
 @Controller('rooms')
 export class RoomsController {
-  constructor(private roomsService: RoomsService) {}
+  constructor(private roomsService: RoomsService, private lobbyQr: LobbyQrService) {}
 
   @Get('venue/:venueId')
   @ApiOperation({ summary: 'Комнаты по точке' })
@@ -64,6 +66,16 @@ export class RoomsController {
   @ApiOperation({ summary: 'Удалить комнату' })
   remove(@Param('id', ParseUUIDPipe) id: string) {
     return this.roomsService.remove(id);
+  }
+
+  @Post(':id/lobby-qr/refresh')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  async refreshQr(@Param('id', ParseUUIDPipe) id: string) {
+    await this.roomsService.findOne(id);
+    const result = await this.lobbyQr.pushLobbyQr(id, 'crm_settings');
+    if (!result.startsWith('qr_enqueued:')) throw new BadRequestException('Адрес приложения игроков для QR не настроен');
+    return { url: result.slice('qr_enqueued:'.length) };
   }
 
   @Post(':id/station-api-key')

@@ -1,3 +1,4 @@
+import { PromoStatus } from '@prisma/client';
 import {
   ApiProperty,
   ApiPropertyOptional,
@@ -8,6 +9,9 @@ import {
   IsOptional,
   IsUUID,
   IsDateString,
+  IsInt,
+  IsEnum,
+  Min,
 } from 'class-validator';
 
 export class CreatePromoDto {
@@ -54,6 +58,13 @@ export class CreatePromoDto {
   @IsOptional()
   @IsUUID('loose')
   venueId?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  minPurchaseMinutes?: number | null;
+
+  @IsOptional()
+  @IsEnum(PromoStatus)
+  status?: PromoStatus;
 }
-
-

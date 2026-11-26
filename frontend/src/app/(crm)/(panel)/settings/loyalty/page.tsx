@@ -1,5 +1,6 @@
 "use client";
 
+import api from "@/lib/api";
 import { useState, useEffect } from "react";
 import { settingsService } from "@/services/settings.service";
 import { readApiUserError } from "@/lib/api-error-message";
@@ -173,11 +174,12 @@ export default function SettingsLoyaltyPage() {
 
   return (
     <div className="space-y-6">
+      <LoyaltyRules />
       {operationError ? (
         <p className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">{operationError}</p>
       ) : null}
-      <div className="bg-bg-secondary rounded-xl overflow-hidden">
-        <table className="w-full text-sm">
+      <div className="crm-table-wrap">
+        <table className="crm-data-table">
           <thead>
             <tr className="border-b border-surface-border text-left text-text-secondary">
               <th className="py-3 px-4 font-medium">Наименование уровня</th>
@@ -285,4 +287,25 @@ function TrashIcon({ className }: { className?: string }) {
       <line x1="14" y1="11" x2="14" y2="17" />
     </svg>
   );
+}
+
+type Tier = { tier: string; thresholdMinutes: number; expiresDays: number | null; birthdayMinutes: number; topup20: number; topup40: number; topup60: number };
+function LoyaltyRules() {
+  const [tiers, setTiers] = useState<Tier[]>([]);
+  useEffect(() => {
+    const request = new AbortController();
+    api.get<Tier[]>("/settings/loyalty-rules", { signal: request.signal }).then(({ data }) => setTiers(data)).catch(() => {});
+    return () => request.abort();
+  }, []);
+  return <div className="crm-table-wrap">
+    <p className="crm-table-note">Уровни по сыгранным минутам</p>
+    <table className="crm-data-table">
+      <thead><tr>{["Уровень", "За 90 дней", "Бонус к 20 мин", "Бонус к 40 мин", "Бонус к 60 мин", "День рождения", "Срок бонусов"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+      <tbody>{tiers.map((row) => <tr key={row.tier}>
+        <td className="capitalize">{row.tier.toLowerCase()}</td><td>{row.thresholdMinutes} мин{row.tier === "LEGEND" && " или приглашение"}</td>
+        <td>{row.topup20 ? `+${row.topup20} мин` : "—"}</td><td>{row.topup40 ? `+${row.topup40} мин` : "—"}</td><td>{row.topup60 ? `+${row.topup60} мин` : "—"}</td>
+        <td>+{row.birthdayMinutes} мин</td><td>{row.expiresDays == null ? "Без срока" : `${row.expiresDays} дней`}</td>
+      </tr>)}</tbody>
+    </table>
+  </div>;
 }

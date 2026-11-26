@@ -8,10 +8,11 @@ import { useCrmVenue } from "@/lib/venue-context";
 import { sessionOutcomeLabel } from "@/lib/crm-labels";
 import { almatyRange, almatyToday } from "@/lib/almaty";
 import { readApiUserError } from "@/lib/api-error-message";
+import { useCrmDictionary } from "@/lib/crm-dictionaries";
 import { CrmDrawer } from "@/components/crm/CrmDrawer";
 import { HallHeader } from "@/components/crm/HallHeader";
 
-const reasons = [
+const defaultReasons = [
   { value: "GAME_FAILURE", label: "Сбой игры" },
   { value: "EQUIPMENT_FAILURE", label: "Сбой оборудования" },
   { value: "OTHER", label: "Другое" },
@@ -181,7 +182,10 @@ export default function SessionsLogPage() {
 function CompensateDrawer({ row, onClose, onDone }: { row: JournalRow; onClose: () => void; onDone: (note: string) => void }) {
   const [selected, setSelected] = useState(row.playerMinutes.map((p) => p.userId));
   const [minutes, setMinutes] = useState(String(Math.min(120, row.unplayedMinutes || 10)));
-  const [reason, setReason] = useState("GAME_FAILURE");
+  const entries = useCrmDictionary("compensation");
+  const reasons = entries?.map(({ id, label }) => ({ value: id, label })) ?? defaultReasons;
+  const [chosenReason, setReason] = useState("");
+  const reason = reasons.some((entry) => entry.value === chosenReason) ? chosenReason : reasons[0]?.value ?? "";
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -202,7 +206,7 @@ function CompensateDrawer({ row, onClose, onDone }: { row: JournalRow; onClose: 
   }
 
   return (
-    <CrmDrawer title="Компенсация" onClose={onClose} footer={<button type="submit" form="crm-compensation" className="crm-cash-cta" disabled={busy || !selected.length}>{busy ? "Начисляем…" : `Компенсировать ${Number(minutes || 0) * selected.length} мин`}</button>}>
+    <CrmDrawer title="Компенсация" onClose={onClose} footer={<button type="submit" form="crm-compensation" className="crm-cash-cta" disabled={busy || !selected.length || !reason}>{busy ? "Начисляем…" : `Компенсировать ${Number(minutes || 0) * selected.length} мин`}</button>}>
       <form id="crm-compensation" className="crm-drawer-stack" onSubmit={submit}>
         <section>
           <h3 className="crm-field-heading">Сеанс</h3>

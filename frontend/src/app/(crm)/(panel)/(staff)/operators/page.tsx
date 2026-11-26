@@ -1,5 +1,7 @@
 "use client";
 
+import { CrmDrawer } from "@/components/crm/CrmDrawer";
+import { CrmChips, CrmDetailRow } from "@/components/crm/CrmSection";
 import { useCallback, useEffect, useState } from "react";
 import api from "@/lib/api";
 import { useCrmVenue } from "@/lib/venue-context";
@@ -10,6 +12,8 @@ import { readApiUserError } from "@/lib/api-error-message";
 type OperatorRow = {
   operatorId: string;
   operatorName: string;
+  role?: string;
+  attendance?: { shifts: number; workedHours: number; lates: number; lateMinutes: number; missed: number };
   shifts: number;
   sales: number;
   cancelled: number;
@@ -39,6 +43,7 @@ const KIND_TITLE: Record<Kind, string> = {
 export default function OperatorsPage() {
   const { selectedVenueId } = useCrmVenue();
   const today = almatyToday();
+  const [sort, setSort] = useState("sales");
   const [from, setFrom] = useState(`${today.slice(0, 7)}-01`);
   const [to, setTo] = useState(today);
   const [rows, setRows] = useState<OperatorRow[]>([]);
@@ -57,51 +62,37 @@ export default function OperatorsPage() {
 
   useEffect(() => load(), [load]);
 
-  const Num = ({ row, kind, children }: { row: OperatorRow; kind: Kind; children: React.ReactNode }) => (
-    <button
-      type="button"
-      onClick={() => setOpen({ row, kind })}
-      className="rounded-md px-1 font-semibold text-cyan underline-offset-2 hover:underline"
-    >
-      {children}
-    </button>
-  );
+  function metric(row: OperatorRow, kind: Kind, value: React.ReactNode) {
+    return <button type="button" className="font-semibold text-cyan hover:underline" onClick={() => setOpen({ row, kind })}>{value}</button>;
+  }
+  const volume = (row: OperatorRow) => row.cash + row.kaspi + row.halyk + row.freedom;
+  const ranked = [...rows].sort((a, b) => sort === "hours" ? (b.attendance?.workedHours ?? 0) - (a.attendance?.workedHours ?? 0) : sort === "attendance" ? (a.attendance?.lates ?? 0) - (b.attendance?.lates ?? 0) : volume(b) - volume(a));
 
-  return (
-    <div className="space-y-3 text-text-primary">
-      <h1 className="text-2xl font-bold">Операторы</h1>
-      <div className="flex flex-wrap gap-2">
-        <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="min-h-11 rounded-xl bg-bg-secondary px-3 text-sm" />
-        <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="min-h-11 rounded-xl bg-bg-secondary px-3 text-sm" />
-      </div>
-      {error ? <p className="text-sm text-red-400">{error}</p> : null}
-      {rows.length === 0 && !error ? <p className="text-sm text-text-secondary">За период нет операций</p> : null}
-      <div className="space-y-2">
-        {rows.map((row) => (
-          <article key={row.operatorId} className="space-y-1 rounded-xl bg-bg-secondary p-3 text-sm">
-            <p className="font-semibold">{row.operatorName}</p>
-            <p>
-              Смен {row.shifts} · оплат <Num row={row} kind="sales">{row.sales}</Num> · без чека{" "}
-              <Num row={row} kind="unchecked">
-                <span className={row.unchecked ? "text-amber-300" : ""}>{row.unchecked}</span>
-              </Num>{" "}
-              · отмены <Num row={row} kind="cancelled">{row.cancelled}</Num> на {formatTenge(row.cancelledSum)}
-            </p>
-            <p>
-              Компенсации <Num row={row} kind="compensations">{row.compensations}</Num> ({row.compensationMinutes} мин) · ручные
-              минуты <Num row={row} kind="manual">{row.manualMinutes}</Num> · расхождения{" "}
-              <Num row={row} kind="gaps">
-                <span className={row.gaps ? "text-red-400" : ""}>{row.gaps}</span>
-              </Num>
-            </p>
-            <p className="text-text-secondary">
-              Наличные {formatTenge(row.cash)} · Kaspi {formatTenge(row.kaspi)} · Halyk {formatTenge(row.halyk)} · Freedom{" "}
-              {formatTenge(row.freedom)}
-            </p>
-          </article>
-        ))}
-      </div>
-
+  return <div className="space-y-5">
+    <div className="flex flex-wrap items-center gap-3">
+      <input type="date" aria-label="Начало периода" value={from} max={to} onChange={(e) => setFrom(e.target.value || today)} className="crm-report-month" />
+      <input type="date" aria-label="Конец периода" value={to} min={from} onChange={(e) => setTo(e.target.value || today)} className="crm-report-month" />
+      <CrmChips value={sort} onChange={setSort} label="Сортировка сотрудников" options={[{ value: "sales", label: "По выручке" }, { value: "hours", label: "По часам" }, { value: "attendance", label: "По опозданиям" }]} />
+    </div>
+    {error && <p role="alert" className="text-danger">{error}</p>}
+    {!rows.length && !error && <p className="text-text-secondary">За период нет операций</p>}
+    <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-4">
+      {ranked.map((row, index) => <section key={row.operatorId} className="crm-section-panel">
+        <header><h2>{row.operatorName}</h2><span className="rounded-full bg-[#243342] px-2 py-1">{index + 1}</span></header>
+        <p className="mt-2 text-xs text-text-secondary">{row.role === "ADMIN" ? "Владелец" : row.role === "MANAGER" ? "Менеджер" : "Оператор"}</p>
+        <p className="my-3 text-xl font-semibold">{formatTenge(volume(row))}</p>
+        <CrmDetailRow value={`${row.attendance?.shifts ?? row.shifts} · ${row.attendance?.workedHours ?? 0} ч`}>Смены · часы</CrmDetailRow>
+        <CrmDetailRow value={`${row.attendance?.lates ?? 0} · ${row.attendance?.missed ?? 0}`}>Опоздания · пропуски</CrmDetailRow>
+        <CrmDetailRow value={metric(row, "sales", row.sales)}>Оплаты</CrmDetailRow>
+        <CrmDetailRow value={metric(row, "unchecked", row.unchecked)}>Без чека</CrmDetailRow>
+        <CrmDetailRow value={metric(row, "cancelled", row.cancelled)}>Отмены</CrmDetailRow>
+        <CrmDetailRow value={metric(row, "compensations", `${row.compensations} · ${row.compensationMinutes} мин`)}>Компенсации</CrmDetailRow>
+        <CrmDetailRow value={metric(row, "manual", `${row.manualMinutes} мин`)}>Ручные минуты</CrmDetailRow>
+        <CrmDetailRow value={metric(row, "gaps", row.gaps)}>Расхождения</CrmDetailRow>
+        <small>Наличные {formatTenge(row.cash)} · Kaspi {formatTenge(row.kaspi)}</small>
+        <small>Halyk {formatTenge(row.halyk)} · Freedom {formatTenge(row.freedom)}</small>
+      </section>)}
+    </div>
       {open ? (
         <Operations
           operatorId={open.row.operatorId}
@@ -113,8 +104,7 @@ export default function OperatorsPage() {
           onClose={() => setOpen(null)}
         />
       ) : null}
-    </div>
-  );
+    </div>;
 }
 
 function Operations({
@@ -149,33 +139,16 @@ function Operations({
       });
   }, [operatorId, kind, venueId, from, to]);
 
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-[#141C26] p-5 shadow-xl">
-        <h3 className="text-lg font-semibold">{title}</h3>
-        {error ? <p className="mt-2 text-sm text-red-400">{error}</p> : null}
-        {items == null ? <p className="mt-3 text-sm text-text-secondary">Загрузка…</p> : null}
-        {items && items.length === 0 && !error ? <p className="mt-3 text-sm text-text-secondary">Пусто</p> : null}
-        <ul className="mt-3 space-y-2 text-sm">
-          {items?.map((it) => (
-            <li key={it.id} className="rounded-xl bg-bg-card px-3 py-2">
-              <p className="font-medium">{it.title.replace(/(\d+) ₸/, (_, n) => formatTenge(Number(n)))}</p>
-              <p className="text-xs text-text-secondary">
-                {new Date(it.at).toLocaleString("ru-RU", { timeZone: "Asia/Almaty" })}
-                {it.detail ? ` · ${it.detail}` : ""}
-              </p>
-            </li>
-          ))}
-        </ul>
-        <button type="button" onClick={onClose} className="mt-4 min-h-12 w-full rounded-xl bg-bg-card">
-          Закрыть
-        </button>
-      </div>
+  return <CrmDrawer title={title} onClose={onClose} footer={<button type="button" onClick={onClose} className="crm-cash-cta">Готово</button>}>
+    {error && <p role="alert" className="text-danger">{error}</p>}
+    {!items && <p className="text-text-secondary">Загрузка…</p>}
+    {items?.length === 0 && !error && <p className="text-text-secondary">Операций за период нет</p>}
+    <div className="crm-drawer-stack">
+      {items?.map((item) => <div key={item.id} className="crm-drawer-card">
+        <h3>{item.title}</h3>
+        <small>{new Date(item.at).toLocaleString("ru-RU", { timeZone: "Asia/Almaty" })}</small>
+        {item.detail && <p className="text-sm text-text-secondary">{item.detail}</p>}
+      </div>)}
     </div>
-  );
+  </CrmDrawer>;
 }

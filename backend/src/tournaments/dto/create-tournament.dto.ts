@@ -1,3 +1,4 @@
+import { TournamentStatus } from '@prisma/client';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsString,
@@ -6,6 +7,11 @@ import {
   IsDateString,
   IsInt,
   Min,
+  IsArray,
+  IsIn,
+  IsEnum,
+  ArrayMaxSize,
+  ArrayUnique,
 } from 'class-validator';
 
 export class CreateTournamentDto {
@@ -35,6 +41,19 @@ export class CreateTournamentDto {
   @IsInt()
   @Min(1)
   maxTeams?: number;
+
+  @IsOptional()
+  @IsEnum(TournamentStatus)
+  status?: TournamentStatus;
+
+  @IsOptional()
+  @IsIn(['group', 'final'])
+  stage?: 'group' | 'final';
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(3)
+  @ArrayUnique()
+  @IsUUID('loose', { each: true })
+  roomIds?: string[];
 }
-
-

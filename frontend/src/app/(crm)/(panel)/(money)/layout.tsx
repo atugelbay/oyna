@@ -1,21 +1,17 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { SectionSwitch } from "@/components/crm/SectionSwitch";
+import { CrmSection } from "@/components/crm/CrmSection";
 
-const ITEMS = [
+const tabs = [
   { href: "/cash", label: "Новая продажа" },
   { href: "/payments", label: "Оплаты" },
-  { href: "/certificates", label: "Сертификаты" },
 ];
 
-export default function MoneyLayout({ children }: { children: React.ReactNode }) {
+export default function Layout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+
   if (pathname === "/cash") return children;
-  return (
-    <div className="space-y-6">
-      <SectionSwitch label="Касса" items={ITEMS} />
-      {children}
-    </div>
-  );
+
+  return <CrmSection title="Касса" tabs={tabs.map((tab) => ({ ...tab, match: pathname === "/certificates" && tab.href === "/payments" ? true : undefined }))}>{children}</CrmSection>;
 }

@@ -11,6 +11,7 @@ import {
   ParseUUIDPipe,
   BadRequestException,
 } from '@nestjs/common';
+import { BONUS_DAYS, BIRTHDAY_BONUS, TIER_MINUTES, TIER_ORDER, topupBonusMinutes } from '../domain/rules';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { SettingsService } from './settings.service';
@@ -78,6 +79,16 @@ export class SettingsController {
     return this.settingsService.getLoyaltyLevels();
   }
 
+  @Get('loyalty-rules')
+  @Roles(Role.ADMIN)
+  loyaltyRules() {
+    return TIER_ORDER.map((tier) => ({
+      tier, thresholdMinutes: TIER_MINUTES[tier], expiresDays: BONUS_DAYS[tier],
+      birthdayMinutes: BIRTHDAY_BONUS[tier], topup20: topupBonusMinutes(tier, 20),
+      topup40: topupBonusMinutes(tier, 40), topup60: topupBonusMinutes(tier, 60),
+    }));
+  }
+
   @Post('loyalty-levels')
   @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Create loyalty level' })
@@ -117,7 +128,7 @@ export class SettingsController {
     summary: 'Create additional CRM role (dedicated slot, up to 5)',
   })
   createCrmRole(@Body() dto: CreateCrmRoleDto) {
-    return this.settingsService.createCrmRole(dto.label);
+    return this.settingsService.createCrmRole(dto.label, dto.enabledPermissions);
   }
 
   @Delete('roles/:role')

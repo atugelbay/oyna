@@ -1,6 +1,11 @@
+import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
+  MaxLength,
+  ValidateNested,
   IsString,
   IsNotEmpty,
   IsOptional,
@@ -8,6 +13,17 @@ import {
   IsUUID,
   Min,
 } from 'class-validator';
+
+export class RoomSessionDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  name: string;
+
+  @IsInt()
+  @Min(1)
+  minutes: number;
+}
 
 export class CreateRoomDto {
   @ApiProperty({ example: 'uuid-of-venue' })
@@ -44,6 +60,11 @@ export class CreateRoomDto {
   @IsOptional()
   @IsBoolean()
   useDevCommands?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => RoomSessionDto)
+  setupSessions?: RoomSessionDto[];
 }
-
-

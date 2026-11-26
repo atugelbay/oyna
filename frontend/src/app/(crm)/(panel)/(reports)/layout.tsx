@@ -1,22 +1,24 @@
 "use client";
 
-import { SectionSwitch } from "@/components/crm/SectionSwitch";
+import { Suspense } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { CrmSection } from "@/components/crm/CrmSection";
 import { useAuth } from "@/lib/auth-context";
 
-const ITEMS = [
-  { href: "/finance", label: "Сводка и финансы" },
-  { href: "/stats", label: "Статистика" },
-  { href: "/sources", label: "Источники" },
-];
+const tabs = [
+  ["summary", "Сводка"], ["stats", "Статистика"], ["pnl", "P&L"], ["expenses", "Расходы"], ["days", "Прошлые дни"],
+] as const;
 
 export default function ReportsLayout({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   if (user?.role !== "ADMIN") return <p className="text-text-secondary">Отчёты доступны владельцу.</p>;
+  return <Suspense fallback={<p>Загрузка отчётов…</p>}><ReportsSection>{children}</ReportsSection></Suspense>;
+}
 
-  return (
-    <div className="space-y-6">
-      <SectionSwitch label="Отчёты" items={ITEMS} />
-      {children}
-    </div>
-  );
+function ReportsSection({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const selected = useSearchParams().get("tab") ?? "summary";
+  return <CrmSection title="Отчёты" subtitle="Только владелец" tabs={tabs.map(([tab, label]) => ({
+    href: tab === "summary" ? "/finance" : `/finance?tab=${tab}`, label, match: pathname === "/finance" && tab === selected,
+  }))}>{children}</CrmSection>;
 }

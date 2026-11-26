@@ -16,6 +16,7 @@ import { LobbyQrService } from './lobby-qr.service';
 import { HallRecordsService } from './hall-records.service';
 import { PlayerLobbyService } from './player-lobby.service';
 import { LoyaltyService } from '../loyalty/loyalty.service';
+import { liveTournamentMatches, tournamentObject } from '../tournaments/tournament-rooms';
 import { randomBytes } from 'crypto';
 
 @Injectable()
@@ -82,20 +83,32 @@ export class StationService {
     });
   }
 
-  async ackCommands(roomId: string, commandIds: string[]) {
-    if (commandIds.length === 0) {
-      throw new BadRequestException('commandIds required');
-    }
-    const now = new Date();
-    const res = await this.prisma.roomAgentCommand.updateMany({
-      where: {
-        id: { in: commandIds },
-        roomId,
-        deliveredAt: null,
-      },
-      data: { deliveredAt: now },
+  async ackCommands(roomId: string, commandIds: string[], failures: Record<string, unknown> = {}) {
+    if (!commandIds.length) throw new BadRequestException('commandIds required');
+    return this.prisma.$transaction(async (tx) => {
+      const where = { id: { in: commandIds }, roomId, deliveredAt: null };
+      const commands = await tx.roomAgentCommand.findMany({ where });
+      const now = new Date();
+      for (const command of commands) {
+        if (!command.type.startsWith('room_api.tournament_')) continue;
+        const payload = command.payload as Record<string, unknown>;
+        if (typeof payload?.match_id !== 'string') continue;
+        const message = failures[command.id];
+        const reason = typeof message === 'string' ? message.slice(0, 250) : null;
+        const matchWhere = { id: payload.match_id, roomId };
+        if (command.type === 'room_api.tournament_put') {
+          await tx.tournamentMatch.updateMany({ where: { ...matchWhere, status: 'PREPARING' },
+            data: reason ? { status: 'CANCELLED', reason, finishedAt: now } : { status: 'PREPARED' } });
+        } else if (command.type === 'room_api.tournament_delete' && !reason) {
+          await tx.tournamentMatch.updateMany({ where: { ...matchWhere, status: { in: ['PREPARING', 'PREPARED'] } },
+            data: { status: 'CANCELLED', finishedAt: now } });
+        } else if (reason) {
+          await tx.tournamentMatch.updateMany({ where: { ...matchWhere, status: { in: liveTournamentMatches } }, data: { reason } });
+        }
+      }
+      const res = await tx.roomAgentCommand.updateMany({ where, data: { deliveredAt: now } });
+      return { acknowledged: res.count };
     });
-    return { acknowledged: res.count };
   }
 
   /**
@@ -294,6 +307,10 @@ export class StationService {
     crmRoomId: string,
     event: RoomApiEventDto,
   ): Promise<string | undefined> {
+    const tournament = tournamentObject(event.payload);
+    if (tournament && (event.type === 'session_started' || event.type === 'session_finished')) {
+      return this.onTournamentEvent(crmRoomId, event, tournament);
+    }
     switch (event.type) {
       case 'room_online':
         return this.onRoomOnline(crmRoomId, event);
@@ -310,6 +327,34 @@ export class StationService {
       default:
         return `unknown_type:${event.type}`;
     }
+  }
+
+  private async onTournamentEvent(roomId: string, event: RoomApiEventDto, tournament: Record<string, unknown>) {
+    const matchId = typeof tournament.match_id === 'string' ? tournament.match_id : undefined;
+    if (!event.session_id) throw new BadRequestException('Tournament event missing session_id');
+    const match = await this.prisma.tournamentMatch.findFirst({
+      where: { roomId, ...(matchId ? { id: matchId } : { engineSessionId: event.session_id }) },
+    });
+    if (!match || (match.engineSessionId && match.engineSessionId !== event.session_id) ||
+        (typeof tournament.tournament_id === 'string' && tournament.tournament_id !== match.tournamentId)) {
+      throw new NotFoundException('Турнирный матч не найден');
+    }
+    if (event.type === 'session_started') {
+      await this.prisma.tournamentMatch.updateMany({ where: { id: match.id, status: { in: ['PREPARING', 'PREPARED'] } },
+        data: { status: 'PLAYING', engineSessionId: event.session_id, startedAt: new Date(), reason: null } });
+      return `tournament_started:${match.id}`;
+    }
+    const reason = String(tournament.reason ?? event.payload?.reason ?? '');
+    const score = tournament.total_score ?? event.payload?.total_score;
+    const counted = reason === 'time' && tournament.aborted === false;
+    if (counted && (typeof score !== 'number' || !Number.isInteger(score) || score < 0 || score > 2147483647)) {
+      throw new BadRequestException('Турнирные очки отсутствуют или некорректны');
+    }
+    await this.prisma.tournamentMatch.updateMany({ where: { id: match.id, status: { in: liveTournamentMatches } }, data: {
+      status: counted ? 'COUNTED' : 'ABORTED', score: counted ? Number(score) : null, reason,
+      engineSessionId: event.session_id, finishedAt: new Date(),
+    } });
+    return `tournament_finished:${match.id}`;
   }
 
   private async onRoomOnline(crmRoomId: string, event: RoomApiEventDto) {

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { SESSION_OUTCOME_LABEL } from './session-outcome';
 import type { Response } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -6,6 +6,7 @@ import { BookingStatus, Role } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards';
 import { CurrentUser, Roles } from '../common/decorators';
+import { dictionaryGroup } from '../settings/crm-dictionaries';
 import { OpsService } from './ops.service';
 import { MinuteLedgerService } from '../ledger/minute-ledger.service';
 import { formatAlmaty } from '../domain/rules';
@@ -27,10 +28,34 @@ export class OpsController {
     return this.ops.sources();
   }
 
+  @Get('dictionaries/:group')
+  @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
+  dictionary(@Param('group') group: string) {
+    return this.ops.dictionary(dictionaryGroup(group));
+  }
+
+  @Post('dictionaries/:group')
+  @Roles(Role.ADMIN)
+  addDictionary(@Param('group') group: string, @CurrentUser('id') actorId: string, @Body() input: { label?: unknown; description?: unknown }) {
+    return this.ops.saveDictionary(dictionaryGroup(group), actorId, input ?? {});
+  }
+
+  @Patch('dictionaries/:group/:id')
+  @Roles(Role.ADMIN)
+  updateDictionary(@Param('group') group: string, @Param('id') id: string, @CurrentUser('id') actorId: string, @Body() input: { label?: unknown; description?: unknown }) {
+    return this.ops.saveDictionary(dictionaryGroup(group), actorId, input ?? {}, id);
+  }
+
+  @Delete('dictionaries/:group/:id')
+  @Roles(Role.ADMIN)
+  deleteDictionary(@Param('group') group: string, @Param('id') id: string, @CurrentUser('id') actorId: string) {
+    return this.ops.saveDictionary(dictionaryGroup(group), actorId, undefined, id);
+  }
+
   @Get('sources/report')
   @Roles(Role.ADMIN)
-  sourceReport() {
-    return this.ops.sourceReport();
+  sourceReport(@Query('from') from?: string, @Query('to') to?: string) {
+    return this.ops.sourceReport(from, to);
   }
 
   @Get('live')
@@ -186,8 +211,8 @@ export class OpsController {
 
   @Get('audit')
   @Roles(Role.ADMIN)
-  audit(@Query('limit') limit?: string) {
-    return this.ops.listAudit(limit ? parseInt(limit, 10) : 100);
+  audit(@Query('limit') limit?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('actorId') actorId?: string, @Query('action') action?: string) {
+    return this.ops.listAudit(limit ? parseInt(limit, 10) : 100, { from, to, actorId, action });
   }
 
   @Get('finance/percents')
@@ -198,8 +223,8 @@ export class OpsController {
 
   @Get('certificates')
   @Roles(Role.OPERATOR, Role.MANAGER, Role.ADMIN)
-  certificates(@Query('venueId') venueId?: string) {
-    return this.ops.listCertificates(venueId);
+  certificates(@Query('venueId') venueId?: string, @Query('from') from?: string, @Query('to') to?: string) {
+    return this.ops.listCertificates(venueId, from, to);
   }
 
   /** Выпуск без оплаты — только владелец; обычная продажа сертификата идёт через кассу */

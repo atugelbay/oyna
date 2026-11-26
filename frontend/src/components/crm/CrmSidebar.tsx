@@ -24,7 +24,7 @@ const NAV_ITEMS = [
   { href: "/finance", label: "Отчёты", icon: AssessmentOutlined, match: ["/finance", "/stats", "/sources"], ownerOnly: true },
   { href: "/tournaments", label: "События", icon: EmojiEventsOutlined, match: ["/month-tournament", "/tournaments", "/promos", "/results"] },
   { href: "/rating", label: "Рейтинг", icon: LeaderboardOutlined, match: ["/rating"] },
-  { href: "/team", label: "Команда", icon: BadgeOutlined, match: ["/team", "/schedule", "/operators"] },
+  { href: "/schedule", label: "Команда", icon: BadgeOutlined, match: ["/team", "/schedule", "/operators"] },
   { href: "/settings/venues", label: "Настройки", icon: SettingsOutlined, match: ["/settings"], ownerOnly: true },
 ];
 

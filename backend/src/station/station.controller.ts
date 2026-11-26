@@ -69,7 +69,7 @@ export class StationController {
     @Param('roomId', ParseUUIDPipe) roomId: string,
     @Body() dto: AckCommandsDto,
   ) {
-    return this.stationService.ackCommands(roomId, dto.commandIds);
+    return this.stationService.ackCommands(roomId, dto.commandIds, dto.failures);
   }
 
   @Post(':roomId/room-events')

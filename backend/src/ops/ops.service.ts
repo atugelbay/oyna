@@ -20,6 +20,7 @@ import {
   teambuildingAmount,
   type LoyaltyTier,
 } from '../domain/rules';
+import { dictionaryEntries, dictionaryKey, type DictionaryGroup } from '../settings/crm-dictionaries';
 import { LoyaltyService } from '../loyalty/loyalty.service';
 
 @Injectable()
@@ -32,6 +33,39 @@ export class OpsService {
 
   sources() {
     return this.prisma.clientSource.findMany({ where: { active: true }, orderBy: { sortOrder: 'asc' } });
+  }
+
+  async dictionary(group: DictionaryGroup) {
+    return (await dictionaryEntries(this.prisma, group)).filter((row) => row.active);
+  }
+
+  async saveDictionary(group: DictionaryGroup, actorId: string, input?: { label?: unknown; description?: unknown }, id?: string) {
+    const original = id && (await this.dictionary(group)).find((row) => row.id === id);
+    if (id && !original) throw new NotFoundException('Значение не найдено');
+    const label = input ? (typeof input.label === 'string' ? input.label.trim() : '') : original && original.label;
+    const description = input ? (typeof input.description === 'string' ? input.description.trim() : '') : original && original.description;
+    if (!label || label.length > 120 || (description && description.length > 300)) {
+      throw new BadRequestException('Укажите название до 120 символов и пояснение до 300 символов');
+    }
+    if (input && (await this.dictionary(group)).some((row) => row.id !== id && row.label.toLowerCase() === label.toLowerCase())) {
+      throw new BadRequestException('Такое название уже есть');
+    }
+    return this.prisma.$transaction(async (tx) => {
+      const entry = { id: id ?? randomUUID(), label, description: description || '', active: Boolean(input) };
+      if (group === 'sources') {
+        if (id) await tx.clientSource.update({ where: { id }, data: { label, active: entry.active } });
+        else {
+          const last = await tx.clientSource.aggregate({ _max: { sortOrder: true } });
+          await tx.clientSource.create({ data: { id: entry.id, code: entry.id, label, sortOrder: (last._max.sortOrder ?? 0) + 1 } });
+        }
+      }
+      const key = dictionaryKey(group, entry.id);
+      const value = JSON.stringify(entry);
+      await tx.appSetting.upsert({ where: { key }, create: { key, value }, update: { value } });
+      await tx.auditLog.create({ data: { actorId, action: input ? id ? 'dictionary_update' : 'dictionary_create' : 'dictionary_remove',
+        entity: group, entityId: entry.id, detail: entry.label } });
+      return entry;
+    });
   }
 
   async createBooking(input: {
@@ -342,12 +376,15 @@ export class OpsService {
     const expenses = await this.prisma.expense.findMany({
       where: { venueId, cancelledAt: null, occurredOn: { gte: new Date(`${year}-01-01`), lt: new Date(`${year + 1}-01-01`) } },
     });
+    const plans = await this.prisma.monthlyPlan.findMany({ where: { venueId, year }, select: { month: true, planTenge: true } });
+    const plansByMonth = new Map(plans.map((plan) => [plan.month, plan.planTenge]));
     const months: {
       month: number;
       revenue: number;
       expenses: number;
       profit: number;
       margin: number;
+      plan: number;
       running: number;
       barterSales: number;
       barterMinutes: number;
@@ -369,6 +406,7 @@ export class OpsService {
         month: m,
         revenue,
         expenses: spent,
+        plan: plansByMonth.get(m) ?? 0,
         profit,
         margin: revenue ? Math.round((profit / revenue) * 100) : 0,
         running,
@@ -620,12 +658,18 @@ export class OpsService {
     });
   }
 
-  async listAudit(limit = 100) {
+  async listAudit(limit = 100, filter?: { from?: string; to?: string; actorId?: string; action?: string }) {
     const take = Math.min(Math.max(limit || 100, 1), 500);
-    return this.prisma.auditLog.findMany({
+    const rows = await this.prisma.auditLog.findMany({
+      where: { actorId: filter?.actorId, action: filter?.action,
+        ...(filter?.from || filter?.to ? { createdAt: { gte: filter.from ? new Date(filter.from) : undefined, lte: filter.to ? new Date(filter.to) : undefined } } : {}) },
       orderBy: { createdAt: 'desc' },
       take,
     });
+    const ids = [...new Set(rows.flatMap((row) => row.actorId ? [row.actorId] : []))];
+    const actors = await this.prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, nickname: true } });
+    const names = new Map(actors.map((actor) => [actor.id, actor.name || actor.nickname]));
+    return rows.map((row) => ({ ...row, actorName: row.actorId ? names.get(row.actorId) ?? null : null }));
   }
 
   async percents(venueId: string, year: number, month: number) {
@@ -834,11 +878,14 @@ export class OpsService {
     if (!session) throw new NotFoundException('Сеанс не найден');
     const previous = await this.prisma.sessionCompensation.count({ where: { sessionId: session.id } });
     const userIds = [...new Set(input.userIds)];
+    const allowedReasons = await this.dictionary('compensation');
+    const reason = allowedReasons.find((row) => row.id === input.reason);
     const problem = validateCompensation({
       minutes: input.minutes,
       userIds,
       sessionPlayerIds: session.players.map((p) => p.userId),
       reason: input.reason,
+      allowedReasons: allowedReasons.map((row) => row.id),
       comment: input.comment,
       alreadyCompensated: previous > 0 || !!session.compensatedAt,
       isOwner: input.actorRole === Role.ADMIN,
@@ -854,7 +901,7 @@ export class OpsService {
         actorId: input.actorId,
         minutes: input.minutes,
         userIds,
-        reason: input.reason,
+        reason: reason!.label,
         comment,
       },
     });
@@ -867,7 +914,7 @@ export class OpsService {
       minutes: input.minutes,
       players: userIds.length,
       actorName: actor?.name || actor?.nickname || '—',
-      reason: input.reason,
+      reason: reason!.label,
       comment,
     });
     for (const user of users) {
@@ -993,12 +1040,30 @@ export class OpsService {
     };
   }
 
-  listCertificates(venueId?: string) {
-    return this.prisma.giftCertificate.findMany({
-      where: venueId ? { venueId } : {},
+  async listCertificates(venueId?: string, from?: string, to?: string) {
+    const rows = await this.prisma.giftCertificate.findMany({
+      where: {
+        ...(venueId ? { venueId } : {}),
+        ...(from || to ? { soldAt: { gte: from ? new Date(from) : undefined, lte: to ? new Date(to) : undefined } } : {}),
+      },
       orderBy: { soldAt: 'desc' },
       take: 200,
     });
+    const userIds = [...new Set(rows.flatMap((row) => [row.createdById, ...(row.activatedFor ? [row.activatedFor] : [])]))];
+    const [users, payments] = await Promise.all([
+      this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, nickname: true, name: true } }),
+      this.prisma.salePayment.findMany({
+        where: { saleId: { in: rows.flatMap((row) => row.saleId ? [row.saleId] : []) } },
+        select: { saleId: true, method: true },
+      }),
+    ]);
+    const byId = new Map(users.map((user) => [user.id, user]));
+    return rows.map((row) => ({
+      ...row,
+      soldByName: byId.get(row.createdById)?.name,
+      activatedForName: row.activatedFor ? byId.get(row.activatedFor)?.nickname : null,
+      methods: payments.filter((payment) => payment.saleId === row.saleId).map((payment) => payment.method),
+    }));
   }
 
   listSchedule(venueId: string, from?: string, to?: string) {
@@ -1023,10 +1088,10 @@ export class OpsService {
     return shift;
   }
 
-  async sourceReport() {
+  async sourceReport(from?: string, to?: string) {
     const users = await this.prisma.user.groupBy({
       by: ['sourceCode'],
-      where: { role: 'USER', deletedAt: null },
+      where: { role: 'USER', deletedAt: null, ...(from && to ? { createdAt: { gte: new Date(from), lt: new Date(to) } } : {}) },
       _count: true,
     });
     const labels = await this.prisma.clientSource.findMany();

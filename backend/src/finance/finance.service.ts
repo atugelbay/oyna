@@ -1,7 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
-  EXPENSE_CATEGORIES,
   REVENUE_GROUP_LABEL,
   type Period,
   type Range,
@@ -15,6 +14,7 @@ import {
   repeatExpenseDate,
   resolvePeriod,
 } from './finance-rules';
+import { dictionaryEntries } from '../settings/crm-dictionaries';
 import { almatyDate } from '../domain/rules';
 
 const BENCHMARKS_KEY = 'pnl_benchmarks';
@@ -28,6 +28,11 @@ const METHOD_LABEL: Record<string, string> = { CASH: 'Наличные', KASPI: 
 @Injectable()
 export class FinanceService {
   constructor(private prisma: PrismaService) {}
+
+  async expenseCategories() {
+    return (await dictionaryEntries(this.prisma, 'expenses')).filter((row) => row.active).map((row) => row.label);
+  }
+
 
   async overview(venueId: string, period: Period, custom?: { from?: string; to?: string }) {
     const { current, previous } = resolvePeriod(period, new Date(), custom);
@@ -61,13 +66,15 @@ export class FinanceService {
     const { current } = resolvePeriod(period, new Date(), custom);
     const sessions = await this.prisma.gameSession.findMany({
       where: { venueId, isTournament: false, startTime: { gte: current.from, lt: current.to } },
-      select: { id: true, roomId: true, room: { select: { name: true } } },
+      select: { id: true, roomId: true, startTime: true, endTime: true, status: true, endReason: true, paidSecondsDebited: true,
+        room: { select: { name: true } }, mode: { select: { name: true } } },
     });
     if (!sessions.length) return { period: current, rooms: [], totalRevenue: 0, totalMinutes: 0 };
-    const debits = await this.prisma.minuteEntry.findMany({
-      where: { type: 'DEBIT', sessionId: { in: sessions.map((s) => s.id) }, grant: { kind: { in: ['PAID', 'LEGACY_UNKNOWN'] } } },
-      select: { userId: true, sessionId: true, seconds: true },
+    const entries = await this.prisma.minuteEntry.findMany({
+      where: { type: 'DEBIT', sessionId: { in: sessions.map((s) => s.id) } },
+      select: { userId: true, sessionId: true, seconds: true, grant: { select: { kind: true } } },
     });
+    const debits = entries.filter((entry) => entry.grant?.kind === 'PAID' || entry.grant?.kind === 'LEGACY_UNKNOWN');
     const players = [...new Set(debits.map((d) => d.userId))];
     // Цена минуты — по покупкам игрока за 90 дней до конца периода
     const since = new Date(current.to.getTime() - 90 * 86400000);
@@ -104,24 +111,39 @@ export class FinanceService {
       const p = paid.get(userId);
       return p && p.minutes > 0 ? avgMinutePrice(p.tenge, p.minutes) : fallback;
     };
-    const roomOf = new Map(sessions.map((s) => [s.id, { id: s.roomId, name: s.room.name }]));
-    const rooms = new Map<string, { roomId: string; name: string; minutes: number; revenue: number; sessions: Set<string> }>();
-    for (const d of debits) {
-      const room = roomOf.get(d.sessionId ?? '');
-      if (!room) continue;
-      const row = rooms.get(room.id) ?? { roomId: room.id, name: room.name, minutes: 0, revenue: 0, sessions: new Set<string>() };
-      const minutes = d.seconds / 60;
-      row.minutes += minutes;
-      row.revenue += minutes * price(d.userId);
-      row.sessions.add(d.sessionId ?? '');
-      rooms.set(room.id, row);
+    const roomOf = new Map(sessions.map((session) => [session.id, session.roomId]));
+    const paidSessions = new Set(debits.map((entry) => entry.sessionId));
+    const secondsBySession = new Map<string, number>();
+    for (const entry of entries) {
+      if (entry.sessionId) secondsBySession.set(entry.sessionId, (secondsBySession.get(entry.sessionId) ?? 0) + entry.seconds);
     }
-    const list = [...rooms.values()].map((r) => ({
-      roomId: r.roomId,
-      name: r.name,
-      minutes: Math.round(r.minutes),
-      sessions: r.sessions.size,
-      revenue: Math.round(r.revenue),
+    const rooms = new Map<string, { name: string; minutes: number; totalMinutes: number; revenue: number;
+      sessions: number; interrupted: number; modes: Map<string, number> }>();
+    for (const session of sessions) {
+      const row = rooms.get(session.roomId) ?? { name: session.room.name, minutes: 0, totalMinutes: 0, revenue: 0,
+        sessions: 0, interrupted: 0, modes: new Map() };
+      row.sessions++;
+      if (session.endReason || session.status === 'ERROR' || session.status === 'CANCELLED') row.interrupted++;
+      const played = session.startTime && session.endTime ? Math.max(0, (session.endTime.getTime() - session.startTime.getTime()) / 1000) : 0;
+      row.totalMinutes += played / 60;
+      row.modes.set(session.mode.name, (row.modes.get(session.mode.name) ?? 0) + 1);
+      if (!paidSessions.has(session.id) && !secondsBySession.has(session.id) && session.paidSecondsDebited > 0) {
+        const minutes = session.paidSecondsDebited / 60;
+        row.minutes += minutes;
+        row.revenue += minutes * fallback;
+      }
+      rooms.set(session.roomId, row);
+    }
+    for (const entry of debits) {
+      const row = rooms.get(roomOf.get(entry.sessionId ?? '') ?? '');
+      if (!row) continue;
+      row.minutes += entry.seconds / 60;
+      row.revenue += entry.seconds / 60 * price(entry.userId);
+    }
+    const list = [...rooms].map(([roomId, row]) => ({
+      roomId, name: row.name, minutes: Math.round(row.minutes), totalMinutes: Math.round(row.totalMinutes),
+      sessions: row.sessions, interrupted: row.interrupted, revenue: Math.round(row.revenue),
+      mode: [...row.modes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null,
     }));
     const totalRevenue = list.reduce((s, r) => s + r.revenue, 0);
     return {
@@ -144,11 +166,12 @@ export class FinanceService {
   }
 
   /** P&L по статьям: доля от выручки и ориентир по статье (выше ориентира — красным). */
-  async pnlByArticles(venueId: string, month: string) {
+  async pnlByArticles(venueId: string, month: string, options?: { period: Period; custom?: { from?: string; to?: string } }) {
     const [y, m] = month.split('-').map(Number);
     const range: Range = { from: almatyDate(y, m, 1), to: almatyDate(y, m + 1, 1), label: month, days: 0 };
-    const [slice, benchmarks] = await Promise.all([this.slice(venueId, range), this.getBenchmarks()]);
-    const categories = new Set<string>([...EXPENSE_CATEGORIES, ...slice.expensesByCategory.map((c) => c.category)]);
+    const selectedRange = options ? resolvePeriod(options.period, new Date(), options.custom).current : range;
+    const [slice, benchmarks] = await Promise.all([this.slice(venueId, selectedRange), this.getBenchmarks()]);
+    const categories = new Set<string>([...await this.expenseCategories(), ...slice.expensesByCategory.map((c) => c.category)]);
     const rows = [...categories].map((category) => {
       const amount = slice.expensesByCategory.find((c) => c.category === category)?.amount ?? 0;
       const percent = slice.revenue ? Math.round((amount / slice.revenue) * 1000) / 10 : null;

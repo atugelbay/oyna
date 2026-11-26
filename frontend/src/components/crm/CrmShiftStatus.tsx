@@ -69,7 +69,11 @@ export function CrmShiftStatus() {
           : "Смена не открыта · продажи невозможны"}
       </p>
       {(!shift || canClose) && (
-        <Link href={shift ? "/cash#close-shift" : "/cash#open-shift"} className={`rounded-full border px-3 py-1 font-medium hover:bg-white/10 ${shift ? "border-danger text-danger" : "border-surface-border text-cyan"}`}>
+        <Link href={shift ? "/cash#close-shift" : "/cash#open-shift"} onClick={(event) => {
+          if (window.location.pathname !== "/cash" || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          window.location.hash = shift ? "close-shift" : "open-shift";
+        }} className={`rounded-full border px-3 py-1 font-medium hover:bg-white/10 ${shift ? "border-danger text-danger" : "border-surface-border text-cyan"}`}>
           {shift ? "Закрыть смену" : "Открыть смену"}
         </Link>
       )}

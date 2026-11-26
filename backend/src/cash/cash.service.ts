@@ -1,15 +1,18 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { CashMoveType, PayMethod, Prisma, Role, SaleStatus } from '@prisma/client';
-import { randomBytes, randomUUID } from 'crypto';
+import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { isCrmExtraRoleName } from '../settings/crm-extra-roles.constants';
 import { MinuteLedgerService } from '../ledger/minute-ledger.service';
+import { monthTotals } from '../team/team-rules';
 import { TeamService } from '../team/team.service';
-import { addDays } from '../domain/rules';
+import { addDays, almatyDate, almatyParts } from '../domain/rules';
 import type {
+  BarterContractDto,
   CancelSaleDto,
   CashMoveDto,
   CatalogDto,
+  CatalogStockDto,
   CloseShiftDto,
   CreateSaleDto,
   OpenShiftDto,
@@ -137,6 +140,21 @@ export class CashService {
     if (!assignment) throw new ForbiddenException('Точка недоступна');
   }
 
+  async openingContext(venueId: string, actorId: string, role: Role) {
+    await this.assertVenueAccess(venueId, actorId, role);
+    const [previous, last] = await Promise.all([
+      this.prisma.cashShift.findFirst({
+        where: { venueId, status: 'CLOSED' }, orderBy: { closedAt: 'desc' },
+        select: { number: true, closedAt: true, closingCashActual: true, closedById: true, openedById: true },
+      }),
+      this.prisma.cashShift.aggregate({ where: { venueId }, _max: { number: true } }),
+    ]);
+    const employee = previous ? await this.prisma.user.findUnique({
+      where: { id: previous.closedById ?? previous.openedById }, select: { name: true, nickname: true },
+    }) : null;
+    return { nextNumber: (last._max.number ?? 0) + 1, previous: previous && { ...previous, operatorName: employee?.name || employee?.nickname } };
+  }
+
   async current(venueId: string, actorId: string, role: Role) {
     if (!venueId) throw new BadRequestException('Выберите точку');
     await this.assertVenueAccess(venueId, actorId, role);
@@ -196,44 +214,48 @@ export class CashService {
     if (bookingLines.length > 1) throw new BadRequestException('Одна бронь на чек');
     const bookingId = bookingLines[0]?.bookingId ?? null;
 
-    const number = (await this.prisma.sale.aggregate({ where: { venueId: dto.venueId }, _max: { number: true } }))._max.number ?? 0;
-    const sale = await this.prisma.sale.create({
-      data: {
-        number: number + 1,
-        venueId: dto.venueId,
-        shiftId: shift.id,
-        operatorId,
-        userId: players[0],
-        userIds: players,
-        isGuest: !!dto.guest,
-        bookingId,
-        totalTenge: total,
-        minutesCredited: dto.guest ? 0 : gameMinutes,
-        receiptChecked: dto.receiptChecked ?? false,
-        receiptNumber: dto.receiptNumber,
-        comment: dto.comment?.trim() || (dto.guest ? 'Гость' : undefined),
-        enteredAfterOutage: dto.enteredAfterOutage ?? false,
-        isBarter,
-        lines: {
-          create: lines.map((l) => ({
-            itemId: l.itemId,
-            name: l.name,
-            qty: l.qty,
-            priceTenge: l.priceTenge,
-            minutes: l.minutes,
-            kind: l.kind,
-            category: l.category,
-          })),
+    const sale = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "venues" WHERE id = ${dto.venueId} FOR UPDATE`;
+      if (isBarter) await this.checkBarterLimit(tx, lines, now);
+      const number = (await tx.sale.aggregate({ where: { venueId: dto.venueId }, _max: { number: true } }))._max.number ?? 0;
+      return tx.sale.create({
+        data: {
+          number: number + 1,
+          venueId: dto.venueId,
+          shiftId: shift.id,
+          operatorId,
+          userId: players[0],
+          userIds: players,
+          isGuest: !!dto.guest,
+          bookingId,
+          totalTenge: total,
+          minutesCredited: dto.guest ? 0 : gameMinutes,
+          receiptChecked: dto.receiptChecked ?? false,
+          receiptNumber: dto.receiptNumber,
+          comment: dto.comment?.trim() || (dto.guest ? 'Гость' : undefined),
+          enteredAfterOutage: dto.enteredAfterOutage ?? false,
+          isBarter,
+          lines: {
+            create: lines.map((l) => ({
+              itemId: l.itemId,
+              name: l.name,
+              qty: l.qty,
+              priceTenge: l.priceTenge,
+              minutes: l.minutes,
+              kind: l.kind,
+              category: l.category,
+            })),
+          },
+          payments: {
+            create: dto.payments.map((p) => ({
+              method: p.method as PayMethod,
+              amountTenge: p.amountTenge,
+              cashReceived: p.cashReceived,
+              changeTenge: p.method === 'CASH' && p.cashReceived != null ? p.cashReceived - p.amountTenge : null,
+            })),
+          },
         },
-        payments: {
-          create: dto.payments.map((p) => ({
-            method: p.method as PayMethod,
-            amountTenge: p.amountTenge,
-            cashReceived: p.cashReceived,
-            changeTenge: p.method === 'CASH' && p.cashReceived != null ? p.cashReceived - p.amountTenge : null,
-          })),
-        },
-      },
+      });
     });
 
     let bonusMinutes = 0;
@@ -397,117 +419,94 @@ export class CashService {
   }
 
   async cancel(saleId: string, dto: CancelSaleDto, actorId: string, role: Role) {
-    const sale = await this.prisma.sale.findUnique({
-      where: { id: saleId },
-      include: { shift: true, lines: true },
-    });
-    if (!sale) throw new NotFoundException('Продажа не найдена');
-    if (sale.status === 'CANCELLED') throw new BadRequestException('Продажа уже отменена');
-    if (sale.refundTenge > 0) throw new BadRequestException('По продаже уже был возврат');
-    const ownOpen = sale.shift?.status === 'OPEN' && sale.operatorId === actorId;
-    if (!ownOpen && role !== Role.ADMIN) {
-      throw new ForbiddenException('Отмена после смены — только владелец');
-    }
-    const certs = await this.prisma.giftCertificate.findMany({ where: { saleId: sale.id } });
-    if (certs.some((c) => c.status === 'ACTIVATED')) {
-      throw new BadRequestException('Сертификат из этой продажи уже активирован');
-    }
-    await this.removeSaleMinutes(sale, `Отмена продажи №${sale.number}: ${dto.reason}`, actorId);
-    if (certs.length) {
-      await this.prisma.giftCertificate.updateMany({
-        where: { saleId: sale.id },
-        data: { status: 'EXPIRED' },
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "sales" WHERE id = ${saleId} FOR UPDATE`;
+      const sale = await tx.sale.findUnique({
+        where: { id: saleId },
+        include: { shift: true, lines: true },
       });
-    }
-    if (sale.bookingId) {
-      const paid = sale.lines.filter((l) => l.kind === 'BOOKING').reduce((s, l) => s + l.priceTenge * l.qty, 0);
-      if (paid) {
-        await this.prisma.booking.update({
-          where: { id: sale.bookingId },
-          data: { paidTenge: { decrement: paid } },
+      if (!sale) throw new NotFoundException('Продажа не найдена');
+      if (sale.status === 'CANCELLED') throw new BadRequestException('Продажа уже отменена');
+      if (sale.refundTenge > 0) throw new BadRequestException('По продаже уже был возврат');
+      const ownOpen = sale.shift?.status === 'OPEN' && sale.operatorId === actorId;
+      if (!ownOpen && role !== Role.ADMIN) {
+        throw new ForbiddenException('Отмена после смены — только владелец');
+      }
+      const certs = await tx.giftCertificate.findMany({ where: { saleId: sale.id } });
+      if (certs.some((c) => c.status === 'ACTIVATED')) {
+        throw new BadRequestException('Сертификат из этой продажи уже активирован');
+      }
+      await this.ledger.revokeSaleMinutes(tx, sale.id, `Отмена продажи №${sale.number}: ${dto.reason}`, actorId, true);
+      if (certs.length) {
+        await tx.giftCertificate.updateMany({
+          where: { saleId: sale.id },
+          data: { status: 'EXPIRED' },
         });
       }
-    }
-    return this.prisma.sale.update({
-      where: { id: sale.id },
-      data: {
-        status: SaleStatus.CANCELLED,
-        cancelReason: dto.reason,
-        cancelledById: actorId,
-        cancelledAt: new Date(),
-      },
+      if (sale.bookingId) {
+        const paid = sale.lines.filter((l) => l.kind === 'BOOKING').reduce((s, l) => s + l.priceTenge * l.qty, 0);
+        if (paid) {
+          await tx.booking.update({
+            where: { id: sale.bookingId },
+            data: { paidTenge: { decrement: paid } },
+          });
+        }
+      }
+      return tx.sale.update({
+        where: { id: sale.id },
+        data: {
+          status: SaleStatus.CANCELLED,
+          cancelReason: dto.reason,
+          cancelledById: actorId,
+          cancelledAt: new Date(),
+        },
+      });
     });
   }
 
   /** Возврат денег, когда часть минут уже сыграна: только владелец, сумма вручную, остаток минут снимается. */
   async refund(saleId: string, dto: RefundSaleDto, actorId: string, role: Role) {
     if (role !== Role.ADMIN) throw new ForbiddenException('Возврат денег — только владелец');
-    const sale = await this.prisma.sale.findUnique({ where: { id: saleId } });
-    if (!sale) throw new NotFoundException('Продажа не найдена');
-    if (sale.status !== 'COMPLETED') throw new BadRequestException('Продажа отменена');
-    if (sale.isBarter) throw new BadRequestException('По бартеру денег не было');
-    const max = refundable(sale);
-    if (dto.amountTenge > max) throw new BadRequestException(`Можно вернуть не больше ${max} ₸`);
-    let cashShiftId: string | null = null;
-    if (dto.method === 'CASH') {
-      const open = await this.prisma.cashShift.findFirst({ where: { venueId: sale.venueId, status: 'OPEN' } });
-      if (!open) throw new BadRequestException('Наличные выдаются из открытой смены — откройте смену');
-      cashShiftId = open.id;
-    }
-    const reason = dto.reason.trim();
-    const removedMinutes = await this.removeSaleMinutes(sale, `Возврат по продаже №${sale.number}: ${reason}`, actorId);
-    if (cashShiftId) {
-      await this.prisma.cashMovement.create({
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "sales" WHERE id = ${saleId} FOR UPDATE`;
+      const sale = await tx.sale.findUnique({ where: { id: saleId } });
+      if (!sale) throw new NotFoundException('Продажа не найдена');
+      if (sale.status !== 'COMPLETED') throw new BadRequestException('Продажа отменена');
+      if (sale.isBarter) throw new BadRequestException('По бартеру денег не было');
+      const max = refundable(sale);
+      if (dto.amountTenge > max) throw new BadRequestException(`Можно вернуть не больше ${max} ₸`);
+      let cashShiftId: string | null = null;
+      if (dto.method === 'CASH') {
+        const open = await tx.cashShift.findFirst({ where: { venueId: sale.venueId, status: 'OPEN' } });
+        if (!open) throw new BadRequestException('Наличные выдаются из открытой смены — откройте смену');
+        cashShiftId = open.id;
+      }
+      const reason = dto.reason.trim();
+      if (!reason) throw new BadRequestException('Укажите причину возврата');
+      const removedMinutes = await this.ledger.revokeSaleMinutes(tx, sale.id, `Возврат по продаже №${sale.number}: ${reason}`, actorId);
+      if (cashShiftId) {
+        await tx.cashMovement.create({
+          data: {
+            shiftId: cashShiftId,
+            type: 'OUT',
+            amount: dto.amountTenge,
+            article: 'Возврат',
+            comment: `Возврат по продаже №${sale.number}: ${reason}`,
+            operatorId: actorId,
+          },
+        });
+      }
+      const updated = await tx.sale.update({
+        where: { id: sale.id },
         data: {
-          shiftId: cashShiftId,
-          type: 'OUT',
-          amount: dto.amountTenge,
-          article: 'Возврат',
-          comment: `Возврат по продаже №${sale.number}: ${reason}`,
-          operatorId: actorId,
+          refundTenge: { increment: dto.amountTenge },
+          refundReason: reason,
+          refundedById: actorId,
+          refundedAt: new Date(),
         },
       });
-    }
-    const updated = await this.prisma.sale.update({
-      where: { id: sale.id },
-      data: {
-        refundTenge: { increment: dto.amountTenge },
-        refundReason: reason,
-        refundedById: actorId,
-        refundedAt: new Date(),
-      },
+      return { sale: updated, removedMinutes };
     });
-    return { sale: updated, removedMinutes };
-  }
-
-  /** Снимает неизрасходованные минуты всех игроков продажи. Возвращает, сколько минут снято. */
-  private async removeSaleMinutes(sale: { id: string }, reason: string, actorId: string) {
-    const grants = await this.prisma.minuteGrant.findMany({
-      where: { transactionId: sale.id, remainingSeconds: { gt: 0 } },
-    });
-    let seconds = 0;
-    for (const grant of grants) {
-      await this.prisma.minuteEntry.create({
-        data: {
-          id: randomUUID(),
-          userId: grant.userId,
-          grantId: grant.id,
-          type: 'CANCEL',
-          seconds: grant.remainingSeconds,
-          reason,
-          createdById: actorId,
-        },
-      });
-      await this.prisma.minuteGrant.update({
-        where: { id: grant.id },
-        data: { remainingSeconds: 0 },
-      });
-      seconds += grant.remainingSeconds;
-    }
-    for (const userId of new Set(grants.map((g) => g.userId))) {
-      await this.ledger.prepareBalance(userId);
-    }
-    return Math.floor(seconds / 60);
   }
 
   /** Брони для кассы: поиск по телефону или имени, только с остатком к оплате. */
@@ -643,7 +642,7 @@ export class CashService {
     if (filter.method) where.payments = { some: { method: filter.method as PayMethod } };
     const page = filter.page ?? 1;
     const limit = Math.min(filter.limit ?? 50, 2000);
-    const [rows, total, sum] = await Promise.all([
+    const [rows, total, sum, unchecked] = await Promise.all([
       this.prisma.sale.findMany({
         where,
         include: { lines: true, payments: true, shift: { select: { number: true, status: true } } },
@@ -657,6 +656,7 @@ export class CashService {
         _sum: { totalTenge: true, refundTenge: true },
         _count: true,
       }),
+      this.prisma.sale.count({ where: { AND: [where, { status: 'COMPLETED', isBarter: false, receiptChecked: false }] } }),
     ]);
     const operators = await this.prisma.user.findMany({
       where: { id: { in: [...new Set(rows.map((r) => r.operatorId))] } },
@@ -673,24 +673,51 @@ export class CashService {
         })
       : [];
     const playersById = new Map(players.map((p) => [p.id, p]));
+    const grants = await this.prisma.minuteGrant.findMany({
+      where: { transactionId: { in: rows.map((row) => row.id) } },
+      select: { transactionId: true, userId: true, remainingSeconds: true, entries: { where: { type: 'DEBIT' }, select: { seconds: true } } },
+    });
+    const usageBySale = new Map<string, Map<string, { used: number; remaining: number }>>();
+    for (const grant of grants) {
+      if (!grant.transactionId) continue;
+      const byUser = usageBySale.get(grant.transactionId) ?? new Map();
+      const usage = byUser.get(grant.userId) ?? { used: 0, remaining: 0 };
+      usage.used += grant.entries.reduce((seconds, entry) => seconds + entry.seconds, 0);
+      usage.remaining += grant.remainingSeconds;
+      byUser.set(grant.userId, usage);
+      usageBySale.set(grant.transactionId, byUser);
+    }
+    const certificates = await this.prisma.giftCertificate.findMany({
+      where: { saleId: { in: rows.map((row) => row.id) }, status: 'ACTIVATED' }, select: { saleId: true },
+    });
+    const activatedSales = new Set(certificates.map((row) => row.saleId));
     return {
       data: rows.map((row) => {
         const player = row.userId ? playersById.get(row.userId) : undefined;
         const ids = row.userIds.length ? row.userIds : row.userId ? [row.userId] : [];
+        const usage = usageBySale.get(row.id);
+        const used = usage ? [...usage.values()].reduce((total, item) => total + item.used, 0) : 0;
         return {
           ...row,
           operatorName: names.get(row.operatorId) ?? row.operatorId,
           playerNickname: player?.nickname ?? null,
           playerNicknames: ids.map((id) => playersById.get(id)?.nickname ?? '—'),
           playerPhone: maskPhone(player?.phone, filter.actorRole),
-          canCancel: row.status === 'COMPLETED' && row.refundTenge === 0 &&
-            (filter.actorRole === Role.ADMIN || row.shift?.status === 'OPEN'),
+          usedMinutes: Math.ceil(used / 60),
+          minuteUsage: ids.flatMap((id) => {
+            const item = usage?.get(id);
+            return item ? [{ nickname: playersById.get(id)?.nickname ?? '—', used: Math.ceil(item.used / 60), remaining: Math.floor(item.remaining / 60) }] : [];
+          }),
+          priceOverrideReason: row.comment?.startsWith('Цена изменена · ') ? row.comment.slice('Цена изменена · '.length) : null,
+          canCancel: row.status === 'COMPLETED' && row.refundTenge === 0 && row.shift?.status === 'OPEN' &&
+            row.operatorId === filter.actorId && used === 0 && !activatedSales.has(row.id),
           canRefund: filter.actorRole === Role.ADMIN && row.status === 'COMPLETED' && !row.isBarter && refundable(row) > 0,
         };
       }),
       meta: { total, page, limit },
       totals: {
         count: sum._count,
+        unchecked,
         sum: (sum._sum.totalTenge ?? 0) - (sum._sum.refundTenge ?? 0),
         average: sum._count
           ? Math.round(((sum._sum.totalTenge ?? 0) - (sum._sum.refundTenge ?? 0)) / sum._count)
@@ -721,6 +748,11 @@ export class CashService {
     for (const sale of paidSales) {
       for (const pay of sale.payments) byMethod[pay.method] = (byMethod[pay.method] ?? 0) + pay.amountTenge;
     }
+    const operatorIds = [...new Set(paidSales.map((sale) => sale.operatorId))];
+    const operators = await this.prisma.user.findMany({
+      where: { id: { in: operatorIds } },
+      select: { id: true, name: true, nickname: true },
+    });
     const sum = (rows: { amount: number }[]) => rows.reduce((t, r) => t + r.amount, 0);
     return {
       shift,
@@ -737,6 +769,11 @@ export class CashService {
         cashOut: sum(shift.movements.filter((m) => m.type === 'OUT')),
         ...(isOwner ? { expenses: sum(shift.movements.filter((m) => m.type === 'EXPENSE')) } : {}),
       },
+      operators: operators.map((operator) => {
+        const sales = paidSales.filter((sale) => sale.operatorId === operator.id);
+        return { id: operator.id, name: operator.name || operator.nickname, sales: sales.length,
+          revenue: sales.reduce((total, sale) => total + sale.totalTenge - sale.refundTenge, 0) };
+      }),
       uncheckedReceipts: unchecked,
       barter: {
         sales: barterSales.length,
@@ -772,6 +809,82 @@ export class CashService {
       }
     }
     return out;
+  }
+
+  private async barterUsage(tx: Prisma.TransactionClient, ids: string[], now: Date) {
+    if (!ids.length) return new Map<string, number>();
+    const { year, month } = almatyParts(now);
+    const lines = await tx.saleLine.findMany({
+      where: { itemId: { in: ids }, category: 'BARTER',
+        sale: { status: 'COMPLETED', createdAt: { gte: almatyDate(year, month, 1), lt: almatyDate(year, month + 1, 1) } } },
+      select: { itemId: true, qty: true, minutes: true },
+    });
+    const totals = new Map<string, number>();
+    for (const line of lines) {
+      if (line.itemId) totals.set(line.itemId, (totals.get(line.itemId) ?? 0) + line.qty * line.minutes);
+    }
+    return totals;
+  }
+
+  async barterContracts(venueId: string) {
+    if (!venueId) throw new BadRequestException('Выберите площадку');
+    await this.ensurePackagesFromPrices(venueId);
+    const now = new Date();
+    const items = await this.prisma.catalogItem.findMany({ where: { venueId, category: 'BARTER', active: true }, orderBy: { name: 'asc' } });
+    const usage = await this.barterUsage(this.prisma, items.map((row) => row.id), now);
+    return items.map((item) => {
+      const used = usage.get(item.id) ?? 0;
+      return { id: item.id, name: item.name, minutes: item.minutes, reference: item.barterReference, monthlyLimit: item.barterLimit,
+        expiresAt: item.barterExpiresAt, used,
+        status: item.barterExpiresAt && item.barterExpiresAt < now ? 'EXPIRED' : item.barterLimit != null && used >= item.barterLimit ? 'LIMIT' : 'ACTIVE' };
+    });
+  }
+
+  async saveBarterContract(dto: BarterContractDto, actorId: string, id?: string) {
+    const name = dto.name.trim();
+    const reference = dto.reference.trim();
+    if (!name || !reference || dto.minutes % 10 || dto.monthlyLimit % 10 || dto.minutes > dto.monthlyLimit) {
+      throw new BadRequestException('Укажите партнёра, договор и минуты, кратные 10. Номинал не может превышать месячный лимит.');
+    }
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "venues" WHERE id = ${dto.venueId} FOR UPDATE`;
+      if (!await tx.venue.count({ where: { id: dto.venueId } })) throw new NotFoundException('Площадка не найдена');
+      const scope = { venueId: dto.venueId, category: 'BARTER' as const };
+      const previous = id ? await tx.catalogItem.findFirst({ where: { ...scope, id } }) : null;
+      if (id && !previous) throw new NotFoundException('Бартер не найден');
+      if (await tx.catalogItem.count({ where: { ...scope, active: true, name, ...(id ? { id: { not: id } } : {}) } })) {
+        throw new BadRequestException('Партнёр уже есть в прайсе');
+      }
+      const data = { ...scope, name, minutes: dto.minutes, barterReference: reference, barterLimit: dto.monthlyLimit,
+        barterExpiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null, priceTenge: 0, priceWeekendTenge: 0 };
+      if (previous) {
+        await tx.pricePackage.updateMany({ where: { venueId: dto.venueId, costTenge: 0, name: previous.name,
+          OR: [{ costWeekendTenge: 0 }, { costWeekendTenge: null }] }, data: { name, minutes: dto.minutes } });
+      }
+      const saved = id ? await tx.catalogItem.update({ where: { id }, data }) : await tx.catalogItem.create({ data });
+      await tx.auditLog.create({ data: { actorId, action: id ? 'barter_update' : 'barter_create', entity: 'catalog_item',
+        entityId: saved.id, detail: JSON.stringify({ name, reference, monthlyLimit: dto.monthlyLimit }) } });
+      return saved;
+    });
+  }
+
+  private async checkBarterLimit(tx: Prisma.TransactionClient, lines: ResolvedLine[], now: Date) {
+    const requested = new Map<string, number>();
+    for (const line of lines) {
+      if (!line.itemId || line.priceTenge !== 0) throw new BadRequestException('Цена по бартеру должна быть 0 ₸');
+      requested.set(line.itemId, (requested.get(line.itemId) ?? 0) + line.qty * line.minutes);
+    }
+    const ids = [...requested.keys()];
+    const contracts = await tx.catalogItem.findMany({ where: { id: { in: ids }, active: true, category: 'BARTER' } });
+    if (contracts.length !== ids.length) throw new BadRequestException('Бартерная позиция недоступна');
+    const usage = await this.barterUsage(tx, ids, now);
+    for (const item of contracts) {
+      if (item.barterExpiresAt && item.barterExpiresAt < now) throw new BadRequestException(`Договор «${item.name}» истёк`);
+      const previous = usage.get(item.id) ?? 0;
+      if (item.barterLimit != null && previous + (requested.get(item.id) ?? 0) > item.barterLimit) {
+        throw new BadRequestException(`Остаток по договору «${item.name}» — ${Math.max(0, item.barterLimit - previous)} мин`);
+      }
+    }
   }
 
   async catalog(venueId?: string) {
@@ -832,6 +945,35 @@ export class CashService {
 
   createItem(dto: CatalogDto) {
     return this.prisma.catalogItem.create({ data: dto });
+  }
+
+  updateItem(id: string, dto: CatalogDto, actorId: string) {
+    const { venueId, ...values } = dto;
+    return this.prisma.$transaction(async (tx) => {
+      const before = await tx.catalogItem.findFirst({ where: { id, ...(venueId ? { OR: [{ venueId }, { venueId: null }] } : {}) } });
+      if (!before) throw new NotFoundException('Товар не найден');
+      const after = await tx.catalogItem.update({ where: { id }, data: { ...values, priceWeekendTenge: values.priceWeekendTenge ?? null } });
+      await tx.auditLog.create({ data: { actorId, action: 'catalog_update', entity: 'catalog_item', entityId: id, detail: JSON.stringify({ before, after }) } });
+      return after;
+    });
+  }
+
+  adjustStock(id: string, dto: CatalogStockDto, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const item = await tx.catalogItem.findUnique({ where: { id } });
+      if (!item?.trackStock) throw new BadRequestException('Включите учёт остатка для товара');
+      const reason = dto.reason.trim();
+      const qty = dto.kind === 'INVENTORY' ? dto.quantity - item.stockQty : dto.kind === 'RECEIPT' ? dto.quantity : -dto.quantity;
+      const stockQty = item.stockQty + qty;
+      if (!reason || (!qty && dto.kind !== 'INVENTORY')) throw new BadRequestException('Укажите количество и комментарий');
+      if (stockQty < 0) throw new BadRequestException('Недостаточно товара на складе');
+      const updated = await tx.catalogItem.updateMany({ where: { id, trackStock: true, stockQty: item.stockQty }, data: { stockQty } });
+      if (!updated.count) throw new BadRequestException('Остаток изменился. Обновите данные и повторите.');
+      await tx.stockMove.create({ data: { itemId: id, kind: dto.kind, qty, reason, operatorId: actorId } });
+      await tx.auditLog.create({ data: { actorId, action: 'stock_' + dto.kind.toLowerCase(), entity: 'catalog_item',
+        entityId: id, detail: JSON.stringify({ before: item.stockQty, after: stockQty, reason }) } });
+      return { ...item, stockQty };
+    });
   }
 
   async operatorSummary(venueId?: string, from?: string, to?: string) {
@@ -932,14 +1074,21 @@ export class CashService {
       if (!manual.createdById) continue;
       bucket(manual.createdById).manualMinutes += Math.floor((manual._sum.seconds ?? 0) / 60);
     }
+    const attendance = await this.prisma.staffSchedule.findMany({ where: {
+      ...(venueId ? { venueId } : {}), ...(createdAt ? { startsAt: createdAt } : {}),
+    } });
+    const byAttendance = new Map(monthTotals(attendance, new Date()).map((item) => [item.userId, item]));
+    for (const id of byAttendance.keys()) bucket(id);
     const people = await this.prisma.user.findMany({
       where: { id: { in: [...byOp.keys()] } },
-      select: { id: true, name: true, nickname: true },
+      select: { id: true, name: true, nickname: true, role: true },
     });
-    const names = new Map(people.map((p) => [p.id, p.name || p.nickname]));
+    const names = new Map(people.map((p) => [p.id, { name: p.name || p.nickname, role: p.role }]));
     return [...byOp.entries()].map(([operatorId, row]) => ({
       operatorId,
-      operatorName: names.get(operatorId) ?? operatorId,
+      operatorName: names.get(operatorId)?.name ?? operatorId,
+      role: names.get(operatorId)?.role,
+      attendance: byAttendance.get(operatorId),
       ...row,
     }));
   }

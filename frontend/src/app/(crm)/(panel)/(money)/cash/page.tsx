@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { CrmChips, CrmDetailRow, CrmField } from "@/components/crm/CrmSection";
+import { CertificateActivation, type GiftCertificate } from "@/components/crm/CertificateActivation";
+import { useCrmDictionary } from "@/lib/crm-dictionaries";
 import { CrmDrawer } from "@/components/crm/CrmDrawer";
 import { Check, Plus, Search, X } from "lucide-react";
 import api from "@/lib/api";
@@ -30,6 +33,7 @@ type CartLine = {
   name: string;
   qty: number;
   priceTenge: number;
+  overrideNote?: string;
   minutes: number;
   category: string;
 };
@@ -91,7 +95,11 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
   const { user } = useAuth();
   const isAdmin = user?.role?.toUpperCase() === "ADMIN";
 
-  const [shift, setShift] = useState<{ id: string; number: number; openedById: string } | null>(null);
+  const [shift, setShift] = useState<{ id: string; number: number; openedById: string; openedAt: string; operatorName?: string } | null>(null);
+  const [shiftDrawer, setShiftDrawer] = useState<"open" | "report" | "close" | null>(null);
+  const [openingContext, setOpeningContext] = useState<{ nextNumber: number; previous: { number: number; closedAt: string; closingCashActual: number; operatorName: string } | null } | null>(null);
+  const [openingAmount, setOpeningAmount] = useState<number | null>(null);
+  const [drawerOpening, setDrawerOpening] = useState(false);
   const [loadedVenueId, setLoadedVenueId] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [openingCash, setOpeningCash] = useState("0");
@@ -117,7 +125,9 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
   // Брони и сертификаты
   const [bookingQ, setBookingQ] = useState("");
   const [bookings, setBookings] = useState<CashBooking[]>([]);
-  const [certCode, setCertCode] = useState("");
+  const [certificates, setCertificates] = useState<GiftCertificate[]>([]);
+  const [bookingId, setBookingId] = useState("");
+  const [editPrice, setEditPrice] = useState<{ line: CartLine; price: string; reason: string; comment: string } | null>(null);
 
   // Оплата
   const [payMode, setPayMode] = useState<PayMode>("CASH");
@@ -129,7 +139,7 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [movementOpen, setMovementOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [lastSaleTotal, setLastSaleTotal] = useState<number | null>(null);
+  const [duplicate, setDuplicate] = useState<{ number: number; createdAt: string; operatorName: string } | null>(null);
   const [banner, setBanner] = useState<{ saleId: string; text: string; codes?: string[] } | null>(null);
 
   // Смена
@@ -137,11 +147,14 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
   const [expected, setExpected] = useState<any>(null);
   const [shiftBarter, setShiftBarter] = useState<{ sales: number; minutes: number } | null>(null);
   const [unchecked, setUnchecked] = useState(0);
-  const [xOpen, setXOpen] = useState(false);
+  const [shiftOpeningCash, setShiftOpeningCash] = useState(0);
+  const [shiftOperators, setShiftOperators] = useState<{ name: string; sales: number; revenue: number }[]>([]);
   const [overdue, setOverdue] = useState<any[]>([]);
   const [moveType, setMoveType] = useState<"IN" | "OUT" | "EXPENSE">("OUT");
   const [moveAmount, setMoveAmount] = useState("");
   const [moveComment, setMoveComment] = useState("");
+  const [moveArticle, setMoveArticle] = useState("");
+  const [expenseCategories, setExpenseCategories] = useState<string[]>([]);
   const [closeForm, setCloseForm] = useState({ cash: "", kaspi: "", halyk: "", freedom: "", comment: "" });
 
   // Отмена и возврат
@@ -192,6 +205,8 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
       try {
         const { data: report } = await api.get(`/cash/shifts/${current.id}/report`);
         setExpected(report.expected);
+        setShiftOpeningCash(report.shift?.openingCash ?? 0);
+        setShiftOperators(report.operators ?? []);
         setSummary(report.summary ?? null);
         setShiftBarter(report.barter ?? null);
         setUnchecked(report.uncheckedReceipts ?? 0);
@@ -215,11 +230,53 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
   }, [selectedVenueId, isAdmin, user?.id]);
 
   useEffect(() => {
-    const target = window.location.hash.slice(1);
-    if (loadedVenueId === selectedVenueId && (target === "open-shift" || target === "close-shift")) {
-      document.getElementById(target)?.scrollIntoView();
-    }
-  }, [loadedVenueId, selectedVenueId, shift?.id]);
+    if (!selectedVenueId || loadedVenueId !== selectedVenueId) return;
+    const openFromHash = () => {
+      const target = window.location.hash.slice(1);
+      if (!shift && target === "open-shift") setShiftDrawer("open");
+      if (shift && (isAdmin || shift.openedById === user?.id)) {
+        if (target === "close-shift") setShiftDrawer("close");
+        if (target === "shift-summary") setShiftDrawer("report");
+        if (target === "movement") setMovementOpen(true);
+      }
+      if (["open-shift", "close-shift", "shift-summary", "movement"].includes(target)) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    };
+    openFromHash();
+    window.addEventListener("hashchange", openFromHash);
+    return () => window.removeEventListener("hashchange", openFromHash);
+  }, [loadedVenueId, selectedVenueId, shift, isAdmin, user?.id]);
+
+  useEffect(() => {
+    if (!selectedVenueId || shiftDrawer !== "open") return;
+    setDrawerOpening(true);
+    const controller = new AbortController();
+    api.get("/cash/shifts/opening-context", { params: { venueId: selectedVenueId }, signal: controller.signal }).then(({ data }) => {
+      setOpeningContext(data);
+      setOpeningAmount(data.previous?.closingCashActual ?? null);
+      setOpeningCash(String(data.previous?.closingCashActual ?? 0));
+    }).catch((e) => { if (!controller.signal.aborted) setError(e?.response?.data?.message || "Не удалось получить данные прошлой смены"); })
+      .finally(() => { if (!controller.signal.aborted) setDrawerOpening(false); });
+    return () => controller.abort();
+  }, [selectedVenueId, shiftDrawer]);
+
+  useEffect(() => {
+    if (certificateAction !== "activate" || !selectedVenueId) return;
+    api.get("/certificates", { params: { venueId: selectedVenueId } }).then(({ data }) => setCertificates(data)).catch(() => setCertificates([]));
+  }, [certificateAction, selectedVenueId]);
+
+  useEffect(() => {
+    if (!movementOpen || moveType !== "EXPENSE") return;
+    api.get("/dictionaries/expenses").then(({ data }) => { if (Array.isArray(data)) setExpenseCategories(data.map((entry) => entry.label)); }).catch(() => {});
+  }, [movementOpen, moveType]);
+
+  useEffect(() => {
+    setDuplicate(null);
+    if (!shift?.id || !paymentOpen || total <= 0) return;
+    const controller = new AbortController();
+    api.get("/cash/sales", { params: { venueId: selectedVenueId, scope: "current", limit: 20, from: new Date(Date.now() - 180000).toISOString() }, signal: controller.signal })
+      .then(({ data }) => setDuplicate((data.data ?? []).find((row: { status: string; totalTenge: number }) => row.status === "COMPLETED" && row.totalTenge === total) ?? null)).catch(() => {});
+    return () => controller.abort();
+  }, [paymentOpen, selectedVenueId, shift?.id, total]);
 
   useEffect(() => {
     load().catch((e) => setError(e?.response?.data?.message || "Не удалось загрузить кассу"));
@@ -319,6 +376,7 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
         openingNote: openingNote.trim() || undefined,
       });
       setOpeningNote("");
+      setShiftDrawer(null);
       window.dispatchEvent(new Event("crm:shift-changed"));
       await load();
     } catch (e: any) {
@@ -406,26 +464,17 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
     setCart((prev) => prev.map((l) => (l.key === key ? { ...l, qty } : l)).filter((l) => l.qty > 0));
   }
 
-  function setLinePrice(key: string, value: string) {
-    const price = toInt(value);
-    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, priceTenge: Number.isFinite(price) ? price : 0 } : l)));
-  }
+  const booking = bookings.find((row) => row.id === bookingId && row.due.kind === bookingKind);
+  const editingBasePrice = editPrice?.line.itemId ? catalog.find((item) => item.id === editPrice.line.itemId) : undefined;
+  const manualPriceEntries = useCrmDictionary("manual-price");
+  const priceReasons = (manualPriceEntries?.map((entry) => entry.label) ?? ["Постоянный гость", "Компенсация неудобства", "Корпоратив", "Другое"]).map((label) => ({ value: label, label }));
 
-  async function activateCertificate() {
-    setError("");
-    setOk("");
-    if (!certCode.trim()) return setError("Введите код сертификата");
-    if (players.length !== 1) return setError("Для активации выберите одного игрока");
-    setBusy(true);
-    try {
-      const { data } = await api.post("/certificates/activate", { code: certCode.trim(), userId: players[0].id });
-      setOk(`Сертификат активирован: +${data.minutes ?? ""} мин игроку ${players[0].nickname}, действуют 24 ч`);
-      setCertCode("");
-    } catch (e: any) {
-      setError(e?.response?.data?.message || "Сертификат не активирован");
-    } finally {
-      setBusy(false);
-    }
+  function applyPrice() {
+    if (!editPrice || !editPrice.comment.trim() || !Number.isInteger(toInt(editPrice.price)) || toInt(editPrice.price) < 1) return;
+    setCart((lines) => lines.map((line) => line.key === editPrice.line.key ? {
+      ...line, priceTenge: toInt(editPrice.price), overrideNote: `${editPrice.reason} · ${editPrice.comment.trim()}`,
+    } : line));
+    setEditPrice(null);
   }
 
   function askConfirm() {
@@ -456,10 +505,6 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
         }
       }
       if (hasCard && !terminalOk) return setError("Отметьте «Терминал: Одобрено»");
-    }
-    if (lastSaleTotal != null && lastSaleTotal === total && total > 0) {
-      const okDup = window.confirm("Это точно новая оплата? Сумма совпадает с предыдущей.");
-      if (!okDup) return;
     }
     setConfirmOpen(true);
   }
@@ -496,9 +541,8 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
         })),
         payments: buildPayments(),
         receiptChecked: isBarter ? true : receiptChecked,
-        comment: isBarter ? barterComment.trim() : undefined,
+        comment: isBarter ? barterComment.trim() : cart.some((line) => line.overrideNote) ? `Цена изменена · ${cart.filter((line) => line.overrideNote).map((line) => `${line.name}: ${line.overrideNote}`).join("; ")}` : undefined,
       });
-      setLastSaleTotal(total);
       const codes = (data.certificates ?? []).map((c: any) => `${c.code} (${c.minutes} мин)`);
       const who =
         data.minutesPerPlayer && players.length
@@ -553,10 +597,12 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
         type: moveType,
         amount: toInt(moveAmount),
         comment: moveComment.trim(),
-        article: moveType === "EXPENSE" ? "Расход из кассы" : undefined,
+        article: moveType === "EXPENSE" ? moveArticle.trim() : undefined,
       });
       setMoveAmount("");
       setMoveComment("");
+      setMoveArticle("");
+      setMovementOpen(false);
       setOk("Движение по кассе записано");
       await load();
     } catch (e: any) {
@@ -579,6 +625,7 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
         closeComment: closeForm.comment || undefined,
       });
       window.dispatchEvent(new Event("crm:shift-changed"));
+      setShiftDrawer(null);
       setOk("Смена закрыта");
       setBanner(null);
       resetSale();
@@ -591,6 +638,11 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
   }
 
   const ownShift = !!shift && (isAdmin || shift.openedById === user?.id);
+  const closeKeys = [["cash", "Наличные в ящике"], ["kaspi", "Kaspi"], ["halyk", "Halyk"], ["freedom", "Freedom"]] as const;
+  const hasClosingGap = expected && closeKeys.some(([key]) => toInt(closeForm[key]) !== expected[key]);
+  const openingGap = openingAmount == null ? 0 : toInt(openingCash) - openingAmount;
+  const moneyOperation = moveType === "IN" ? "Внести" : moveType === "OUT" ? "Изъять" : "Записать расход";
+  const finiteMove = Math.max(0, toInt(moveAmount) || 0);
 
   return (
     <div className="crm-cash text-text-primary">
@@ -598,7 +650,7 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
         <h1 className="text-[28px] font-medium">Касса</h1>
         {ownShift && <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => setMovementOpen(true)} className="crm-cash-outline">Внести / изъять</button>
-          <button type="button" onClick={() => setXOpen(true)} className="crm-cash-outline">Итог смены</button>
+          <button type="button" onClick={() => setShiftDrawer("report")} className="crm-cash-outline">Итог смены</button>
         </div>}
       </div>
       <nav aria-label="Касса" className="crm-cash-tabs">
@@ -642,32 +694,7 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
       ) : loadedVenueId !== selectedVenueId ? (
         !error && <p role="status" className="text-sm text-text-secondary">Загружаем кассу…</p>
       ) : !shift ? (
-        <div id="open-shift" className="rounded-xl bg-bg-secondary p-4">
-          <p className="mb-3 text-sm text-red-300">Смена не открыта — продажи невозможны.</p>
-          <label htmlFor="opening-cash" className="mb-2 block text-sm">Наличные на начало</label>
-          <input
-            inputMode="numeric"
-            id="opening-cash"
-            value={openingCash}
-            onChange={(e) => setOpeningCash(e.target.value)}
-            className="mb-3 h-12 w-full rounded-xl bg-bg-card px-3 text-base"
-          />
-          <label htmlFor="opening-note" className="mb-2 block text-sm">Комментарий при расхождении</label>
-          <input
-            id="opening-note"
-            value={openingNote}
-            onChange={(e) => setOpeningNote(e.target.value)}
-            className="mb-3 h-12 w-full rounded-xl bg-bg-card px-3 text-base"
-          />
-          <button
-            type="button"
-            disabled={busy || !selectedVenueId}
-            onClick={openShift}
-            className="min-h-12 rounded-xl bg-cyan px-4 font-semibold text-black disabled:opacity-50"
-          >
-            Открыть смену
-          </button>
-        </div>
+        <div className="crm-section-panel m-5 flex items-center justify-between gap-4"><p>Смена не открыта · продажи невозможны</p><button type="button" className="crm-room-action" onClick={() => { setError(""); setShiftDrawer("open"); }}>Открыть смену</button></div>
       ) : !ownShift ? (
         <div className="rounded-xl bg-bg-secondary p-4 text-sm">
           <p className="font-semibold">Смена №{shift.number} открыта другим сотрудником.</p>
@@ -757,43 +784,7 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
                 <div className="crm-cash-tiles">
                   {([["PREPAY", "Предоплата", "Телефон или выбор брони"], ["REST", "Доплата", "Остаток из брони"]] as const).map(([kind, label, hint]) => <button type="button" key={kind} aria-expanded={bookingKind === kind} onClick={() => setBookingKind(bookingKind === kind ? null : kind)} className="crm-cash-tile"><strong>{label}</strong><span className="block text-sm text-cyan">по брони</span><small className="text-text-secondary">{hint}</small></button>)}
                 </div>
-                {bookingKind && <div className="mt-2">
-                <input
-                  value={bookingQ}
-                  onChange={(e) => setBookingQ(e.target.value)}
-                  placeholder="Телефон или имя из брони"
-                  className="mb-2 h-11 w-full rounded-xl bg-bg-card px-3 text-sm"
-                />
-                {!bookings.some((b) => b.due.kind === bookingKind) ? (
-                  <p className="text-xs text-text-muted">Нет броней с остатком к оплате</p>
-                ) : (
-                  <div className="space-y-2">
-                    {bookings.filter((booking) => booking.due.kind === bookingKind).slice(0, 5).map((b) => (
-                      <button
-                        key={b.id}
-                        type="button"
-                        onClick={() => addBooking(b)}
-                        className="flex w-full flex-wrap items-center justify-between gap-2 rounded-xl bg-bg-card px-3 py-2 text-left text-sm hover:bg-white/10"
-                      >
-                        <span>
-                          {new Date(b.startsAt).toLocaleString("ru-RU", {
-                            timeZone: "Asia/Almaty",
-                            day: "2-digit",
-                            month: "2-digit",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                          {" · "}
-                          {b.contactName} · {b.packageName} · {b.people} чел
-                        </span>
-                        <span className="font-semibold">
-                          {b.due.label} {formatTenge(b.due.amount)}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                </div>}
+
               </div>}
 
               {(catalogFilter === "ALL" || catalogFilter === "CERTIFICATE") && !catalogSearch.trim() && <div className="order-4">
@@ -817,22 +808,7 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
                   ))}
                 </div>
                 ) : <p className="mt-2 text-sm text-text-secondary">В каталоге пока нет сертификатов</p>)}
-                {certificateAction === "activate" && <div className="mt-2 flex gap-2">
-                  <input
-                    value={certCode}
-                    onChange={(e) => setCertCode(e.target.value.toUpperCase())}
-                    placeholder="Код для активации"
-                    className="h-11 min-w-0 flex-1 rounded-xl bg-bg-card px-3 text-sm uppercase"
-                  />
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={activateCertificate}
-                    className="min-h-11 rounded-xl bg-bg-card px-3 text-sm disabled:opacity-50"
-                  >
-                    Активировать
-                  </button>
-                </div>}
+
               </div>}
             </div>
           </section>
@@ -850,23 +826,9 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
                     <li key={line.key} className="crm-cash-cart-line">
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium">{line.name}</p>
-                        {isAdmin && line.category !== "BARTER" ? (
-                          <label className="mt-1 flex items-center gap-1 text-xs text-text-secondary">
-                            Цена
-                            <input
-                              inputMode="numeric"
-                              value={String(line.priceTenge)}
-                              onChange={(e) => setLinePrice(line.key, e.target.value)}
-                              className="h-8 w-24 rounded-lg bg-bg-secondary px-2 text-text-primary"
-                            />
-                            ₸{line.minutes && line.kind === "ITEM" ? ` · ${line.minutes} мин` : ""}
-                          </label>
-                        ) : (
-                          <p className="text-xs text-text-secondary">
-                            {line.category === "BARTER" ? "бартер" : formatTenge(line.priceTenge)}
-                            {line.minutes ? ` · ${line.minutes} мин` : ""}
-                          </p>
-                        )}
+                        <p className="text-xs text-text-secondary">{line.category === "BARTER" ? "бартер" : formatTenge(line.priceTenge)}{line.minutes ? ` · ${line.minutes} мин` : ""}</p>
+                        {isAdmin && line.category !== "BARTER" && <button type="button" className="text-xs text-cyan" onClick={() => setEditPrice({ line, price: String(line.priceTenge), reason: priceReasons[0]?.value ?? "", comment: "" })}>Изменить цену</button>}
+
                       </div>
                       <strong className="whitespace-nowrap text-sm font-medium tabular-nums">{formatTenge(line.qty * line.priceTenge)}</strong>
                       <div className="flex items-center gap-2">
@@ -910,121 +872,63 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
           </section>
         </div>
 
-          <section id="close-shift" className="space-y-3 rounded-xl bg-bg-secondary p-4">
-            <h2 className="text-lg font-semibold">Закрытие смены</h2>
-            {expected ? (
-              <div className="overflow-x-auto text-sm">
-                <table className="w-full min-w-[320px]">
-                  <thead>
-                    <tr className="text-left text-text-secondary">
-                      <th className="py-1">Способ</th>
-                      <th>По CRM</th>
-                      <th>По факту</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(
-                      [
-                        ["cash", "Наличные"],
-                        ["kaspi", "Kaspi"],
-                        ["halyk", "Halyk"],
-                        ["freedom", "Freedom"],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <tr key={key} className="border-t border-white/10">
-                        <td className="py-2">{label}</td>
-                        <td className="tabular-nums">{formatTenge(expected[key] ?? 0)}</td>
-                        <td>
-                          <input
-                            inputMode="numeric"
-                            value={closeForm[key]}
-                            onChange={(e) => setCloseForm({ ...closeForm, [key]: e.target.value })}
-                            className="h-10 w-28 rounded-lg bg-bg-card px-2"
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
-            {unchecked > 0 ? <p className="text-sm text-amber-300">Без чека Веб-кассы: {unchecked}</p> : null}
-            {shiftBarter && shiftBarter.sales > 0 ? (
-              <p className="text-sm text-text-secondary">
-                Бартер: {shiftBarter.sales} продаж, {shiftBarter.minutes} минут
-              </p>
-            ) : null}
-            <input
-              placeholder="Комментарий при расхождении"
-              value={closeForm.comment}
-              onChange={(e) => setCloseForm({ ...closeForm, comment: e.target.value })}
-              className="h-12 w-full rounded-xl bg-bg-card px-3"
-            />
-            <button
-              type="button"
-              disabled={busy}
-              onClick={closeShift}
-              className="min-h-12 rounded-xl bg-cyan px-4 font-semibold text-black disabled:opacity-50"
-            >
-              Закрыть смену
-            </button>
-          </section>
         </>
       )}
 
-      <CrmDrawer open={movementOpen && ownShift} title="Внести / изъять" onClose={() => setMovementOpen(false)}>
-        <div className="space-y-3">
-            <div className="flex flex-wrap gap-2">
-              {(
-                [
-                  ["IN", "Внести"],
-                  ["OUT", "Изъять"],
-                  ["EXPENSE", "Расход"],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => setMoveType(value)}
-                  className={`min-h-11 rounded-xl px-3 ${moveType === value ? "bg-cyan text-black" : "bg-bg-card"}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <input
-              inputMode="numeric"
-              placeholder="Сумма"
-              value={moveAmount}
-              onChange={(e) => setMoveAmount(e.target.value)}
-              className="h-12 w-full rounded-xl bg-bg-card px-3"
-            />
-            <input
-              placeholder="Комментарий (обязательно): откуда или куда деньги"
-              value={moveComment}
-              onChange={(e) => setMoveComment(e.target.value)}
-              className="h-12 w-full rounded-xl bg-bg-card px-3"
-            />
-            <button
-              type="button"
-              disabled={busy || !moveAmount || !moveComment.trim()}
-              onClick={moveCash}
-              className="min-h-12 rounded-xl bg-bg-card px-4 font-semibold disabled:opacity-50"
-            >
-              Записать
-            </button>
+      {bookingKind && <CrmDrawer title="Оплата по брони" onClose={() => { setBookingKind(null); setBookingId(""); }} footer={<button type="button" className="crm-cash-cta" disabled={!booking} onClick={() => { if (!booking) return; addBooking(booking); setBookingKind(null); setBookingId(""); setBookingQ(""); }}>В корзину{booking && ` · ${formatTenge(booking.due.amount)}`}</button>}>
+        <div className="crm-drawer-stack">
+          <section><h3 className="crm-field-heading">Что оплачиваем</h3><CrmChips options={[{ value: "PREPAY", label: "Предоплата" }, { value: "REST", label: "Доплата" }] as const} value={bookingKind} onChange={setBookingKind} /></section>
+          <section><h3 className="crm-field-heading">Бронь</h3><CrmField label="Телефон или имя"><input value={bookingQ} onChange={(e) => setBookingQ(e.target.value)} /></CrmField>
+            {bookings.filter((row) => row.due.kind === bookingKind).map((row) => <label key={row.id} className="crm-payment-checkbox"><input type="radio" name="booking-payment" checked={row.id === bookingId} onChange={() => setBookingId(row.id)} /><span>{row.contactName} · {new Date(row.startsAt).toLocaleString("ru-RU", { timeZone: "Asia/Almaty" })}<small>{row.packageName} · {row.people} гостей · остаток {formatTenge(row.due.remaining)}</small></span></label>)}
+            {!bookings.some((row) => row.due.kind === bookingKind) && <p className="text-text-secondary">Нет подходящих броней</p>}
+          </section>
+          {booking && <section><h3 className="crm-field-heading">Расчёт</h3><CrmDetailRow value={formatTenge(booking.amountTenge)}>{booking.packageName} · {booking.people} гостей</CrmDetailRow><CrmDetailRow value={formatTenge(booking.paidTenge)}>Внесено</CrmDetailRow><CrmDetailRow value={formatTenge(booking.due.amount)}>{bookingKind === "PREPAY" ? "К предоплате" : "К доплате"}</CrmDetailRow></section>}
         </div>
-
-        {error && <p role="alert" className="mt-3 text-sm text-danger">{error}</p>}
-        {ok && <p role="status" className="mt-3 text-sm text-success">{ok}</p>}
+      </CrmDrawer>}
+      {certificateAction === "activate" && <CertificateActivation certificates={certificates} initialPlayer={players.length === 1 ? players[0] : undefined} onClose={() => setCertificateAction(null)} onActivated={(cert, player) => { setOk(`Сертификат активирован · +${cert.minutes} мин игроку ${player.nickname}`); setCertificateAction(null); }} />}
+      {editPrice && <CrmDrawer title="Изменить цену" onClose={() => setEditPrice(null)} footer={<button type="button" className="crm-cash-cta" disabled={!editPrice.comment.trim() || !toInt(editPrice.price) || toInt(editPrice.price) < 1} onClick={applyPrice}>Применить · {formatTenge((toInt(editPrice.price) || 0) * editPrice.line.qty)}</button>}>
+        <div className="crm-drawer-stack">
+          <section><h3 className="crm-field-heading">Позиция</h3><CrmDetailRow value={formatTenge(editPrice.line.priceTenge * editPrice.line.qty)}>{editPrice.line.name} × {editPrice.line.qty}</CrmDetailRow>
+            {editingBasePrice && <CrmDetailRow value={formatTenge(catalogPrice(editingBasePrice))}>По прайсу · {isAlmatyWeekend() ? "выходные" : "будни"}</CrmDetailRow>}</section>
+          <section><h3 className="crm-field-heading">Новая цена</h3><div className="crm-form-columns"><CrmField label="Цена за единицу"><input type="number" min={1} value={editPrice.price} onChange={(e) => setEditPrice({ ...editPrice, price: e.target.value })} /></CrmField><CrmField label="Итого за позицию" hint="Считается автоматически"><input readOnly value={formatTenge((toInt(editPrice.price) || 0) * editPrice.line.qty)} /></CrmField></div>
+            <CrmChips options={priceReasons} value={editPrice.reason} onChange={(reason) => setEditPrice({ ...editPrice, reason })} />
+            <CrmField label="Комментарий" hint="Обязательно"><input value={editPrice.comment} onChange={(e) => setEditPrice({ ...editPrice, comment: e.target.value })} /></CrmField>
+          </section>
+        </div>
+      </CrmDrawer>}
+      <CrmDrawer open={movementOpen && ownShift} title="Внести / изъять" onClose={() => setMovementOpen(false)} footer={<button className="crm-cash-cta" type="button" disabled={busy || finiteMove < 1 || !moveComment.trim() || (moveType === "EXPENSE" && !moveArticle.trim())} onClick={moveCash}>{moneyOperation} {formatTenge(finiteMove)}</button>}>
+        <div className="crm-drawer-stack">
+          <div className="crm-drawer-card"><small>Наличные в кассе сейчас</small><strong className="text-[28px] font-semibold">{expected ? formatTenge(expected.cash) : "—"}</strong><CrmDetailRow value={expected ? formatTenge(expected.cash + (moveType === "IN" ? finiteMove : -finiteMove)) : "—"}>После операции</CrmDetailRow></div>
+          <section><h3 className="crm-field-heading">Операция</h3>
+            <CrmChips options={[{ value: "IN", label: "Внести" }, { value: "OUT", label: "Изъять" }, { value: "EXPENSE", label: "Расход из кассы" }] as const} value={moveType} onChange={setMoveType} />
+            <CrmField label="Сумма"><input type="number" min={1} value={moveAmount} onChange={(e) => setMoveAmount(e.target.value)} /></CrmField>
+            {moveType === "EXPENSE" && <CrmField label="Статья расходов"><input list="cash-expense-categories" value={moveArticle} onChange={(e) => setMoveArticle(e.target.value)} /><datalist id="cash-expense-categories">{expenseCategories.map((category) => <option key={category} value={category} />)}</datalist></CrmField>}
+            <CrmField label="Комментарий" hint="Обязательно: кто и зачем"><input value={moveComment} onChange={(e) => setMoveComment(e.target.value)} /></CrmField>
+          </section>
+          {error && <p className="text-danger" role="alert">{error}</p>}
+        </div>
+      </CrmDrawer>
+      <CrmDrawer open={shiftDrawer === "open" && !shift} title="Открыть смену" onClose={() => setShiftDrawer(null)} footer={<button className="crm-cash-cta" type="button" disabled={busy || drawerOpening || !openingCash.trim() || !Number.isFinite(toInt(openingCash)) || toInt(openingCash) < 0 || (!!openingGap && !openingNote.trim())} onClick={openShift}>Открыть смену</button>}>
+        <div className="crm-drawer-stack">
+          <div className="crm-drawer-card"><small>Новая смена</small><strong className="text-2xl">{openingContext ? `№${openingContext.nextNumber} · ` : ""}{user?.name || user?.nickname}</strong>
+            <CrmDetailRow value="При открытии">Отметка «Я на месте»</CrmDetailRow>
+            {openingContext?.previous && <><CrmDetailRow value={openingContext.previous.operatorName}>Прошлая смена №{openingContext.previous.number}</CrmDetailRow><CrmDetailRow value={formatTenge(openingAmount ?? 0)}>Наличные при закрытии</CrmDetailRow></>}
+          </div>
+          <section><h3 className="crm-field-heading">Наличные на начало смены</h3><CrmField label="Наличные в кассе сейчас" hint="Пересчитайте наличные в ящике"><input type="number" min={0} value={openingCash} onChange={(e) => setOpeningCash(e.target.value)} /></CrmField>
+            {!!openingGap && <p className="crm-drawer-card crm-stop-warning">Не сходится с прошлой сменой · {formatTenge(openingGap)}</p>}
+            <CrmField label="Комментарий" hint="Обязательно при расхождении"><input value={openingNote} onChange={(e) => setOpeningNote(e.target.value)} /></CrmField>
+          </section>
+          {error && <p className="text-danger" role="alert">{error}</p>}
+        </div>
       </CrmDrawer>
       <CrmDrawer open={paymentOpen && !confirmOpen && ownShift} title="Оплата" onClose={() => setPaymentOpen(false)}
-        footer={<button type="button" disabled={busy} className="crm-cash-cta" onClick={askConfirm}>{isBarter ? "Оформить бартер" : `Провести ${formatTenge(total)}`}</button>}>
+        footer={<button type="button" disabled={busy} className="crm-cash-cta" onClick={askConfirm}>{isBarter ? "Оформить бартер" : `${duplicate ? "Всё равно провести" : "Провести"} ${formatTenge(total)}`}</button>}>
         <div className="crm-payment-summary">
           <p className="text-xs font-medium text-text-secondary">К оплате</p>
           <p className="mt-1 text-[28px] font-medium">{formatTenge(total)}</p>
           {cart.map((line) => <div key={line.key} className="flex justify-between gap-4 py-3 text-sm"><span>{line.name} × {line.qty}{line.minutes && players.length ? ` · ${players.map((player) => player.nickname).join(", ")}` : ""}</span><span className="whitespace-nowrap">{formatTenge(line.priceTenge * line.qty)}</span></div>)}
         </div>
+        {duplicate && <div className="crm-drawer-notice mt-4"><strong>Такая же сумма была недавно</strong><p>Оплата №{duplicate.number} · {formatTenge(total)} · {duplicate.operatorName} · {new Date(duplicate.createdAt).toLocaleTimeString("ru-RU", { timeZone: "Asia/Almaty", hour: "2-digit", minute: "2-digit" })}. Проверьте «Оплаты», если это повтор.</p></div>}
         <div className="mt-8">
               {isBarter ? (
                 <label className="mb-3 block text-sm">
@@ -1105,48 +1009,30 @@ function CashRegister({ selectedVenueId }: { selectedVenueId: string | null }) {
         </Modal>
       ) : null}
 
-      {xOpen && shift ? (
-        <Modal onClose={() => setXOpen(false)} title={`Итог смены №${shift.number} сейчас`}>
-          {summary ? (
-            <div className="mt-3 space-y-1 text-sm">
-              <p>
-                {isAdmin ? "Продаж" : "Мои продажи"}: {summary.sales}
-                {isAdmin ? <> · выручка <b>{formatTenge(summary.revenue)}</b></> : null}
-              </p>
-              {summary.refunds > 0 ? <p>Возвраты: {formatTenge(summary.refunds)}</p> : null}
-              {summary.cancelled > 0 ? <p>Отменено продаж: {summary.cancelled}</p> : null}
-              <p>Начислено минут: {summary.minutes}</p>
-              <p className="pt-2 text-text-secondary">По способам оплаты</p>
-              {Object.entries(summary.byMethod).map(([m, sum]) => (
-                <p key={m}>
-                  {payMethodLabel(m)}: {formatTenge(sum)}
-                </p>
-              ))}
-              <p className="pt-2 text-text-secondary">Наличные в кассе</p>
-              <p>
-                Внесено: {formatTenge(summary.cashIn)} · изъято: {formatTenge(summary.cashOut)}
-                {isAdmin ? <> · расходы: {formatTenge(summary.expenses ?? 0)}</> : null}
-              </p>
-              {expected ? (
-                <p>
-                  Должно быть наличных: <b>{formatTenge(expected.cash)}</b>
-                </p>
-              ) : null}
-              {unchecked > 0 ? <p className="text-amber-300">Без чека Веб-кассы: {unchecked}</p> : null}
-              {shiftBarter && shiftBarter.sales > 0 ? (
-                <p>
-                  Бартер: {shiftBarter.sales} продаж, {shiftBarter.minutes} минут
-                </p>
-              ) : null}
-            </div>
-          ) : (
-            <p className="mt-3 text-sm text-text-secondary">Нет данных</p>
-          )}
-          <button type="button" className="mt-5 min-h-12 w-full rounded-xl bg-bg-card" onClick={() => setXOpen(false)}>
-            Закрыть
-          </button>
-        </Modal>
-      ) : null}
+      {shift && ownShift && (shiftDrawer === "report" || shiftDrawer === "close") && <CrmDrawer title={shiftDrawer === "close" ? "Закрыть смену" : "Итог смены"} onClose={() => setShiftDrawer(null)} footer={shiftDrawer === "report" ? <>
+        <button type="button" className="crm-cash-outline" data-danger="true" onClick={() => setShiftDrawer("close")}>Закрыть смену</button>
+        <button type="button" className="crm-cash-cta" onClick={() => setShiftDrawer(null)}>Готово</button>
+      </> : <button type="button" className="crm-cash-cta crm-stop-cta" disabled={busy || !expected || closeKeys.some(([key]) => !closeForm[key].trim() || !Number.isFinite(toInt(closeForm[key])) || toInt(closeForm[key]) < 0) || (!!hasClosingGap && !closeForm.comment.trim())} onClick={closeShift}>Закрыть смену</button>}>
+        <div className="crm-drawer-stack">
+          <div className="crm-drawer-card"><small>Смена №{shift.number}{shift.operatorName && ` · ${shift.operatorName}`}</small>
+            <strong className="text-[28px] font-semibold">{summary ? formatTenge(summary.revenue) : "—"}</strong>
+            <CrmDetailRow value={new Date(shift.openedAt).toLocaleString("ru-RU", { timeZone: "Asia/Almaty" })}>Открыта</CrmDetailRow>
+            {summary && <CrmDetailRow value={formatTenge(summary.sales ? Math.round(summary.revenue / summary.sales) : 0)}>Оплат {summary.sales}<small>Средний чек</small></CrmDetailRow>}
+          </div>
+          {summary && <>
+            <section><h3 className="crm-field-heading">По способам оплаты</h3>{Object.entries(summary.byMethod).map(([method, amount]) => <CrmDetailRow key={method} value={formatTenge(amount)}>{payMethodLabel(method)}</CrmDetailRow>)}</section>
+            {shiftOperators.length > 0 && <section><h3 className="crm-field-heading">По операторам</h3>{shiftOperators.map((operator) => <CrmDetailRow key={operator.name} value={formatTenge(operator.revenue)}>{operator.name}<small>{operator.sales} оплат</small></CrmDetailRow>)}</section>}
+            <section><h3 className="crm-field-heading">Отдельно</h3><CrmDetailRow value={unchecked}>Без чека</CrmDetailRow><CrmDetailRow value={summary.cancelled}>Отменено</CrmDetailRow><CrmDetailRow value={formatTenge(summary.refunds)}>Возвраты</CrmDetailRow><CrmDetailRow value={`${shiftBarter?.sales ?? 0} продаж · ${shiftBarter?.minutes ?? 0} мин`}>Бартер</CrmDetailRow></section>
+            <section><h3 className="crm-field-heading">Наличные в кассе</h3><CrmDetailRow value={formatTenge(shiftOpeningCash)}>На начало смены</CrmDetailRow><CrmDetailRow value={formatTenge(summary.byMethod.CASH ?? 0)}>+ продажи наличными</CrmDetailRow><CrmDetailRow value={formatTenge(summary.cashIn)}>+ внесено</CrmDetailRow><CrmDetailRow value={formatTenge(summary.cashOut)}>− изъято</CrmDetailRow>{summary.expenses != null && <CrmDetailRow value={formatTenge(summary.expenses)}>− расходы из кассы</CrmDetailRow>}<CrmDetailRow value={expected ? formatTenge(expected.cash) : "—"}>Должно быть в кассе</CrmDetailRow></section>
+          </>}
+          {shiftDrawer === "close" && expected && <section><h3 className="crm-field-heading">Сверка — посчитайте фактически</h3>
+            <div className="crm-form-columns">{closeKeys.map(([key, label]) => <CrmField key={key} label={label} hint={`По CRM ${formatTenge(expected[key])} · разница ${formatTenge((toInt(closeForm[key]) || 0) - expected[key])}`}><input type="number" min={0} value={closeForm[key]} onChange={(e) => setCloseForm({ ...closeForm, [key]: e.target.value })} /></CrmField>)}</div>
+            {hasClosingGap && <p className="crm-drawer-card crm-stop-warning">Есть расхождение · укажите причину</p>}
+            <CrmField label="Комментарий"><input value={closeForm.comment} onChange={(e) => setCloseForm({ ...closeForm, comment: e.target.value })} /></CrmField>
+          </section>}
+          {error && <p className="text-danger" role="alert">{error}</p>}
+        </div>
+      </CrmDrawer>}
     </div>
   );
 }

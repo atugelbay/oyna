@@ -1,5 +1,6 @@
 "use client";
 
+import { CrmChips, CrmSectionActions } from "@/components/crm/CrmSection";
 import { useState, useEffect } from "react";
 import { readApiUserError } from "@/lib/api-error-message";
 import { settingsService } from "@/services/settings.service";
@@ -15,6 +16,7 @@ export default function SettingsEmployeesPage() {
   const { selectedVenueId } = useCrmVenue();
   const isAdmin = user?.role?.toUpperCase() === "ADMIN";
 
+  const [filter, setFilter] = useState("all");
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -84,8 +86,9 @@ export default function SettingsEmployeesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="bg-bg-secondary rounded-xl overflow-hidden">
-        <table className="w-full text-sm">
+      <CrmChips label="Роль сотрудника" value={filter} onChange={setFilter} options={[{ value: "all", label: "Все" }, ...[...new Set(employees.map((employee) => employee.role))].map((value) => ({ value, label: roleLabel(value) }))]} />
+      <div className="crm-table-wrap">
+        <table className="crm-data-table">
           <thead>
             <tr className="border-b border-surface-border text-left text-text-secondary">
               <th className="py-3 px-4 font-medium">Имя сотрудника</th>
@@ -95,7 +98,7 @@ export default function SettingsEmployeesPage() {
             </tr>
           </thead>
           <tbody>
-            {employees.map((e) => (
+            {employees.filter((e) => filter === "all" || e.role === filter).map((e) => (
               <tr key={e.id} className="border-b border-surface-border/50 last:border-0 hover:bg-bg-card/30">
                 <td className="py-3 px-4 text-text-primary">{e.name}</td>
                 <td className="py-3 px-4 text-text-primary">{e.phone}</td>
@@ -140,16 +143,7 @@ export default function SettingsEmployeesPage() {
           </tbody>
         </table>
       </div>
-      {isAdmin ? (
-        <button
-          type="button"
-          onClick={() => setEmployeeModal({ kind: "add" })}
-          className="fixed bottom-8 right-8 flex items-center gap-2 rounded-xl bg-cyan px-5 py-3 text-sm font-semibold text-bg-primary shadow-lg transition-opacity hover:brightness-110"
-        >
-          <PlusIcon className="h-5 w-5" />
-          Добавить
-        </button>
-      ) : null}
+      {isAdmin && <CrmSectionActions><button type="button" className="crm-room-action" onClick={() => setEmployeeModal({ kind: "add" })}><PlusIcon className="size-4" />Новый сотрудник</button></CrmSectionActions>}
       <EmployeeModal
         state={employeeModal}
         onClose={() => setEmployeeModal({ kind: "closed" })}

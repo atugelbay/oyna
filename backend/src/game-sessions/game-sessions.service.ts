@@ -20,6 +20,7 @@ import {
 } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { MinuteLedgerService } from '../ledger/minute-ledger.service';
+import { liveTournamentMatches } from '../tournaments/tournament-rooms';
 import { LoyaltyService } from '../loyalty/loyalty.service';
 
 /** Минимум на балансе у каждого игрока для старта сессии (10 мин) */
@@ -104,28 +105,34 @@ export class GameSessionsService {
       }
     }
 
-    const session = await this.prisma.gameSession.create({
-      data: {
-        roomId: dto.roomId,
-        modeId: dto.modeId,
-        venueId: dto.venueId,
-        sessionToken: randomBytes(32).toString('hex'),
-        status: SessionStatus.PENDING,
-        players: {
-          create: dto.playerIds.map((userId) => ({ userId })),
-        },
-      },
-      include: {
-        players: {
-          include: {
-            user: {
-              select: { id: true, nickname: true, name: true },
-            },
+    const session = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "rooms" WHERE id = ${dto.roomId} FOR UPDATE`;
+      if (await tx.tournamentMatch.count({ where: { roomId: dto.roomId, status: { in: liveTournamentMatches } } })) {
+        throw new BadRequestException('В комнате подготовлен турнирный матч');
+      }
+      return tx.gameSession.create({
+        data: {
+          roomId: dto.roomId,
+          modeId: dto.modeId,
+          venueId: dto.venueId,
+          sessionToken: randomBytes(32).toString('hex'),
+          status: SessionStatus.PENDING,
+          players: {
+            create: dto.playerIds.map((userId) => ({ userId })),
           },
         },
-        room: true,
-        mode: true,
-      },
+        include: {
+          players: {
+            include: {
+              user: {
+                select: { id: true, nickname: true, name: true },
+              },
+            },
+          },
+          room: true,
+          mode: true,
+        },
+      });
     });
 
     const engineModeId = modeIdFromGameMode(session.mode);

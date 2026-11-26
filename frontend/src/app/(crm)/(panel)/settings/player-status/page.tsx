@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { CrmField } from "@/components/crm/CrmSection";
 import api from "@/lib/api";
 import { readApiUserError } from "@/lib/api-error-message";
 
@@ -47,47 +48,24 @@ export default function SettingsPlayerStatusPage() {
 
   const n = rules.windowDays || "30";
 
-  return (
-    <div className="max-w-xl space-y-4">
-      <div className="space-y-1 text-sm text-text-secondary">
-        <p>Визит — день, в который у игрока был хотя бы один сеанс.</p>
-        <p>
-          <b className="text-text-primary">Новый</b> — первый визит не больше {rules.newDays || "14"} дней назад.{" "}
-          <b className="text-text-primary">Постоянный</b> — {rules.regularVisits || "3"} и больше визитов за {n} дней.{" "}
-          <b className="text-text-primary">Нечастый</b> — меньше визитов, но хотя бы один за {n} дней.{" "}
-          <b className="text-text-primary">Неактивный</b> — ни одного визита за {n} дней.
-        </p>
-      </div>
-      {loading ? <p className="text-text-muted">Загрузка…</p> : null}
-      {error ? <p className="text-sm text-danger">{error}</p> : null}
-      {ok ? <p className="text-sm text-success">{ok}</p> : null}
-
-      {(
-        [
-          ["newDays", "«Новый»: дней с первого визита"],
-          ["windowDays", "Период подсчёта визитов, дней"],
-          ["regularVisits", "«Постоянный»: визитов за период"],
-        ] as const
-      ).map(([key, label]) => (
-        <label key={key} className="block text-sm text-text-secondary">
-          {label}
-          <input
-            inputMode="numeric"
-            value={rules[key]}
-            onChange={(e) => setRules({ ...rules, [key]: e.target.value.replace(/\D/g, "") })}
-            className="mt-1 h-12 w-full rounded-lg border border-surface-border bg-bg-card px-3 text-text-primary"
-          />
-        </label>
-      ))}
-
-      <button
-        type="button"
-        disabled={saving || loading}
-        onClick={() => void save()}
-        className="h-12 rounded-xl bg-cyan px-5 font-semibold text-bg-primary disabled:opacity-50"
-      >
-        {saving ? "Сохранение…" : "Сохранить"}
-      </button>
+  return <form className="crm-section-panel max-w-[720px] space-y-4 p-5" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+    <header><h2>Статусы игроков</h2></header>
+    <p className="text-sm text-text-secondary">Визит — день, в который у игрока был хотя бы один сеанс. Статус обновляется после каждого сеанса и раз в сутки ночью.</p>
+    <div className="grid gap-3 sm:grid-cols-3">
+      {([["newDays", "«Новый», дней"], ["windowDays", "Окно активности, дней"], ["regularVisits", "«Постоянный», визитов от"]] as const).map(([key, label]) => <CrmField key={key} label={label}>
+        <input required type="number" min={1} value={rules[key]} onChange={(e) => setRules({ ...rules, [key]: e.target.value })} />
+      </CrmField>)}
     </div>
-  );
+    <div className="space-y-1 rounded-xl bg-[#141c26] p-4 text-sm">
+      <h3 className="mb-2 font-medium text-text-secondary">Как считается</h3>
+      <p>Новый — первый визит ≤ {rules.newDays || "14"} дней назад</p>
+      <p>Постоянный — ≥ {rules.regularVisits || "3"} визитов за {n} дней</p>
+      <p>Нечастый — от 1 до {Math.max(1, Number(rules.regularVisits || "3") - 1)} визитов за {n} дней</p>
+      <p>Неактивный — 0 визитов за {n} дней</p>
+    </div>
+    {loading && <p role="status" className="text-text-secondary">Загрузка…</p>}
+    {error && <p role="alert" className="text-danger">{error}</p>}
+    {ok && <p role="status" className="text-success">{ok}</p>}
+    <button type="submit" disabled={saving || loading} className="crm-room-action">{saving ? "Сохраняем…" : "Сохранить"}</button>
+  </form>;
 }

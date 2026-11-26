@@ -119,48 +119,51 @@ export class TournamentsService {
   }
 
   async createTeam(tournamentId: string, userId: string, teamName: string) {
-    const tournament = await this.prisma.tournament.findUnique({
-      where: { id: tournamentId },
-      select: { id: true, status: true, maxTeams: true, _count: { select: { teams: true } } },
-    });
-    if (!tournament) throw new NotFoundException('Турнир не найден');
-    if (tournament.status === 'COMPLETED') {
-      throw new BadRequestException('Турнир уже завершён');
-    }
-    if (tournament._count.teams >= tournament.maxTeams) {
-      throw new BadRequestException('Достигнуто максимальное количество команд');
-    }
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "tournaments" WHERE id = ${tournamentId} FOR UPDATE`;
+      const tournament = await tx.tournament.findUnique({
+        where: { id: tournamentId },
+        select: { id: true, status: true, maxTeams: true, _count: { select: { teams: true } } },
+      });
+      if (!tournament) throw new NotFoundException('Турнир не найден');
+      if (tournament.status !== 'ACTIVE' && tournament.status !== 'UPCOMING') {
+        throw new BadRequestException('Турнир уже завершён');
+      }
+      if (tournament._count.teams >= tournament.maxTeams) {
+        throw new BadRequestException('Достигнуто максимальное количество команд');
+      }
 
-    // Check if user already in this tournament
-    const existing = await this.prisma.tournamentMember.findFirst({
-      where: { userId, team: { tournamentId } },
-    });
-    if (existing) throw new ConflictException('Вы уже участвуете в этом турнире');
+      // Check if user already in this tournament
+      const existing = await tx.tournamentMember.findFirst({
+        where: { userId, team: { tournamentId } },
+      });
+      if (existing) throw new ConflictException('Вы уже участвуете в этом турнире');
 
-    // Create team with user as captain
-    const team = await this.prisma.tournamentTeam.create({
-      data: {
-        name: teamName,
-        tournamentId,
-        participantsCount: 1,
-        members: {
-          create: { userId, isCaptain: true },
-        },
-      },
-      select: {
-        id: true,
-        name: true,
-        _count: { select: { members: true } },
-        members: {
-          select: {
-            isCaptain: true,
-            user: { select: { id: true, nickname: true } },
+      // Create team with user as captain
+      const team = await tx.tournamentTeam.create({
+        data: {
+          name: teamName,
+          tournamentId,
+          participantsCount: 1,
+          members: {
+            create: { userId, isCaptain: true },
           },
         },
-      },
-    });
+        select: {
+          id: true,
+          name: true,
+          _count: { select: { members: true } },
+          members: {
+            select: {
+              isCaptain: true,
+              user: { select: { id: true, nickname: true } },
+            },
+          },
+        },
+      });
 
-    return { ...team, isCaptain: true };
+      return { ...team, isCaptain: true };
+    });
   }
 
   async getMyTeam(tournamentId: string, userId: string) {
@@ -221,36 +224,25 @@ export class TournamentsService {
   }
 
   async joinTeam(teamId: string, userId: string) {
-    const team = await this.prisma.tournamentTeam.findUnique({
-      where: { id: teamId },
-      select: {
-        id: true,
-        name: true,
-        tournamentId: true,
-        tournament: { select: { status: true, maxTeams: true, _count: { select: { teams: true } } } },
-        _count: { select: { members: true } },
-      },
-    });
-    if (!team) throw new NotFoundException('Команда не найдена');
-    if (team.tournament.status === 'COMPLETED') {
-      throw new BadRequestException('Турнир уже завершён');
-    }
+    await this.prisma.$transaction(async (tx) => {
+      const initial = await tx.tournamentTeam.findUnique({ where: { id: teamId }, select: { tournamentId: true } });
+      if (!initial) throw new NotFoundException('Команда не найдена');
+      await tx.$queryRaw`SELECT id FROM "tournaments" WHERE id = ${initial.tournamentId} FOR UPDATE`;
+      const team = await tx.tournamentTeam.findUnique({
+        where: { id: teamId },
+        select: { tournamentId: true, tournament: { select: { status: true } }, _count: { select: { members: true } } },
+      });
+      if (!team) throw new NotFoundException('Команда не найдена');
+      if (team.tournament.status !== 'ACTIVE' && team.tournament.status !== 'UPCOMING') {
+        throw new BadRequestException('Регистрация закрыта');
+      }
+      const existing = await tx.tournamentMember.findFirst({ where: { userId, team: { tournamentId: team.tournamentId } } });
+      if (existing) throw new ConflictException('Вы уже участвуете в этом турнире');
+      if (team._count.members >= 4) throw new ConflictException('В команде уже четыре игрока');
 
-    const existing = await this.prisma.tournamentMember.findFirst({
-      where: { userId, team: { tournamentId: team.tournamentId } },
+      await tx.tournamentMember.create({ data: { teamId, userId, isCaptain: false } });
+      await tx.tournamentTeam.update({ where: { id: teamId }, data: { participantsCount: team._count.members + 1 } });
     });
-    if (existing) throw new ConflictException('Вы уже участвуете в этом турнире');
-
-    await this.prisma.tournamentMember.create({
-      data: { teamId, userId, isCaptain: false },
-    });
-
-    // Update participantsCount
-    await this.prisma.tournamentTeam.update({
-      where: { id: teamId },
-      data: { participantsCount: { increment: 1 } },
-    });
-
     return this.getTeamById(teamId);
   }
 

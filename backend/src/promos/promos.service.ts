@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { PromoStatus } from '@prisma/client';
 import { CreatePromoDto } from './dto/create-promo.dto';
@@ -9,6 +9,7 @@ export class PromosService {
   constructor(private prisma: PrismaService) {}
 
   async create(dto: CreatePromoDto) {
+    if (dto.dateEnd && new Date(dto.dateEnd) < new Date(dto.dateStart)) throw new BadRequestException('Проверьте даты акции');
     return this.prisma.promo.create({
       data: {
         ...dto,
@@ -49,7 +50,9 @@ export class PromosService {
   }
 
   async update(id: string, dto: UpdatePromoDto) {
-    await this.findOne(id);
+    const previous = await this.findOne(id);
+    const end = dto.dateEnd === undefined ? previous.dateEnd : dto.dateEnd;
+    if (end && new Date(end) < new Date(dto.dateStart ?? previous.dateStart)) throw new BadRequestException('Проверьте даты акции');
     return this.prisma.promo.update({
       where: { id },
       data: {

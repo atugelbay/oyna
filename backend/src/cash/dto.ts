@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
+  IsDateString,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -9,6 +10,7 @@ import {
   IsString,
   IsUUID,
   Min,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 
@@ -179,10 +181,11 @@ export class CashMoveDto {
 
 export class CatalogDto {
   @IsOptional()
-  @IsUUID()
+  @IsUUID('loose')
   venueId?: string;
 
   @IsString()
+  @MinLength(1)
   name: string;
 
   @IsIn(['GAMES', 'PACKAGES', 'PROMO', 'WATER', 'OTHER', 'CERTIFICATE', 'BARTER'])
@@ -204,4 +207,47 @@ export class CatalogDto {
   @IsOptional()
   @IsBoolean()
   trackStock?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  lowStockAt?: number;
+}
+
+export class CatalogStockDto {
+  @IsIn(['RECEIPT', 'WRITE_OFF', 'INVENTORY'])
+  kind: 'RECEIPT' | 'WRITE_OFF' | 'INVENTORY';
+
+  @IsInt()
+  @Min(0)
+  quantity: number;
+
+  @IsString()
+  @MinLength(1)
+  reason: string;
+}
+
+export class BarterContractDto {
+  @IsUUID('loose')
+  venueId: string;
+
+  @IsString()
+  @MinLength(1)
+  name: string;
+
+  @IsString()
+  @MinLength(1)
+  reference: string;
+
+  @IsInt()
+  @Min(10)
+  monthlyLimit: number;
+
+  @IsInt()
+  @Min(10)
+  minutes: number;
+
+  @IsOptional()
+  @IsDateString()
+  expiresAt?: string | null;
 }

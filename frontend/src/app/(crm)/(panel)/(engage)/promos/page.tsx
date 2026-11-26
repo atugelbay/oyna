@@ -1,148 +1,115 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import Link from "next/link";
-import { promosService } from "@/services/promos.service";
+import { useCallback, useEffect, useState } from "react";
+import { ChevronRight, Plus } from "lucide-react";
+import { CrmDrawer } from "@/components/crm/CrmDrawer";
+import { CrmChips, CrmField, CrmSectionActions } from "@/components/crm/CrmSection";
+import { eventDate, eventDay } from "@/components/crm/TournamentEditor";
 import { readApiUserError } from "@/lib/api-error-message";
+import { useCrmVenue } from "@/lib/venue-context";
+import { useAuth } from "@/lib/auth-context";
+import { almatyToday } from "@/lib/almaty";
+import api from "@/lib/api";
 
-type TabFilter = "all" | "active" | "inactive";
-
-type Promo = {
-  id: string;
-  title: string;
-  headline?: string;
-  description?: string;
-  type: string;
-  dateStart: string;
-  dateEnd?: string;
-  status: string;
+type Status = "ACTIVE" | "INACTIVE" | "EXPIRED";
+type Promo = { id: string; title: string; headline?: string | null; description?: string | null; type: string; reward?: string | null; quantity?: string | null; minPurchaseMinutes?: number | null; dateStart: string; dateEnd?: string | null; status: Status };
+const filters = [{ value: "all", label: "Все" }, { value: "ACTIVE", label: "Активные" }, { value: "INACTIVE", label: "Неактивные" }, { value: "EXPIRED", label: "Истекли" }];
+const promoTypes = [
+  { value: "День рождения", label: "День рождения" },
+  { value: "Бонусные минуты", label: "Бонусные минуты" },
+  { value: "Скидка от общей суммы", label: "Скидка от суммы" },
+  { value: "Скидка/Бонусы от минимальной покупки минут", label: "От минимальной покупки минут" },
+];
+const statusMap: Record<Status, { label: string; color: string }> = {
+  ACTIVE: { label: "Активна", color: "success" }, INACTIVE: { label: "Неактивна", color: "muted" }, EXPIRED: { label: "Истекла", color: "muted" },
 };
-
-function formatDate(iso: string): string {
-  try {
-    const d = new Date(iso);
-    return d.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric" });
-  } catch {
-    return iso;
-  }
-}
+const getStatus = (row: Promo): Status => row.dateEnd && Date.parse(row.dateEnd) < Date.now() ? "EXPIRED" : row.status;
 
 export default function PromosPage() {
-  const [tab, setTab] = useState<TabFilter>("all");
+  const { selectedVenueId } = useCrmVenue();
+  const { user } = useAuth();
+  const edit = user?.role === "ADMIN" || user?.role === "MANAGER";
+  const [filter, setFilter] = useState("all");
   const [promos, setPromos] = useState<Promo[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [editor, setEditor] = useState<Promo | "new" | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(async (signal?: AbortSignal) => {
+    setError("");
+    try { const { data } = await api.get<Promo[]>("/promos", { params: { venueId: selectedVenueId }, signal }); setPromos(data); }
+    catch (err) { if (!signal?.aborted) setError(readApiUserError(err, "Не удалось загрузить акции")); }
+  }, [selectedVenueId]);
+  useEffect(() => { const request = new AbortController(); setEditor(null); void load(request.signal); return () => request.abort(); }, [load]);
+  const rows = promos.filter((row) => filter === "all" || getStatus(row) === filter);
 
-  useEffect(() => {
-    let cancelled = false;
-    async function fetchPromos() {
-      setLoading(true);
-      setError(null);
-      try {
-        const data = await promosService.list();
-        if (!cancelled) setPromos(Array.isArray(data) ? data : []);
-      } catch (err: unknown) {
-        if (!cancelled) {
-          setError(readApiUserError(err, "Не удалось загрузить акции"));
-          setPromos([]);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    fetchPromos();
-    return () => { cancelled = true; };
-  }, []);
+  return <>
+    {edit && <CrmSectionActions><button type="button" className="crm-room-action" onClick={() => setEditor("new")}><Plus size={16} />Новая акция</button></CrmSectionActions>}
+    <CrmChips value={filter} onChange={setFilter} options={filters} label="Статус акции" />
+    {error && <p role="alert" className="text-danger">{error}</p>}
+    <div className="crm-table-wrap"><table className="crm-data-table"><thead><tr>{["Акция", "Тип", "Награда", "Период", "Статус", ""].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+      <tbody>{rows.map((row) => {
+        const status = statusMap[getStatus(row)];
+        return <tr key={row.id} data-clickable="true">
+          <td><button type="button" className="crm-table-link" onClick={() => setEditor(row)}>{row.title}</button>{row.description && <small>{row.description}</small>}</td>
+          <td>{promoTypes.find((option) => option.value === row.type)?.label ?? row.type}</td><td>{row.quantity || row.reward || "—"}</td>
+          <td>{eventDate(row.dateStart)}{row.dateEnd ? ` – ${eventDate(row.dateEnd)}` : " · без срока"}</td>
+          <td><span className="crm-status" data-color={status.color}>{status.label}</span></td>
+          <td><button type="button" className="crm-table-icon" onClick={() => setEditor(row)} aria-label={`Открыть ${row.title}`}><ChevronRight size={18} /></button></td>
+        </tr>;
+      })}</tbody>
+    </table><p className="crm-table-note">{rows.length ? "Действующие акции видны игрокам в приложении." : "Акции не найдены"}</p></div>
+    {editor && <PromoEditor row={editor === "new" ? undefined : editor} venueId={selectedVenueId} editable={edit} onClose={() => setEditor(null)} onSaved={() => { setEditor(null); void load(); }} />}
+  </>;
+}
 
-  const filtered = tab === "all"
-    ? promos
-    : promos.filter((p) => {
-        if (tab === "active") return p.status === "ACTIVE";
-        return p.status === "INACTIVE" || p.status === "EXPIRED";
-      });
-
-  if (error) {
-    return (
-      <div className="space-y-6">
-        <h1 className="text-2xl font-bold text-text-primary">Акции</h1>
-        <p className="text-danger">{error}</p>
-      </div>
-    );
+function PromoEditor({ row, venueId, editable, onClose, onSaved }: { row?: Promo; venueId: string | null; editable: boolean; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState({ title: row?.title ?? "", headline: row?.headline ?? "", description: row?.description ?? "",
+    type: row?.type ?? promoTypes[0].value, reward: row?.reward ?? "Бонусные минуты", quantity: row?.quantity?.replace(/[^0-9]/g, "") || "10",
+    minPurchase: row?.minPurchaseMinutes?.toString() ?? "60", from: row ? eventDay(row.dateStart) : almatyToday(), to: row?.dateEnd ? eventDay(row.dateEnd) : "",
+    status: row?.status ?? "ACTIVE" });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const threshold = form.type === promoTypes[3].value;
+  const discount = form.type === promoTypes[2].value || (threshold && form.reward === "Скидка");
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (!editable) return;
+    setBusy(true); setError("");
+    try {
+      const body = { title: form.title.trim(), headline: form.headline.trim(), description: form.description.trim(),
+        type: form.type, reward: discount ? "Скидка" : "Бонусные минуты", quantity: discount ? `${form.quantity}%` : `${form.quantity} мин`,
+        minPurchaseMinutes: threshold ? Number(form.minPurchase) : null,
+        dateStart: `${form.from}T00:00:00+05:00`, dateEnd: form.to ? `${form.to}T23:59:59+05:00` : null, status: form.status };
+      if (row) await api.patch(`/promos/${row.id}`, body);
+      else await api.post("/promos", { ...body, venueId: venueId || undefined });
+      onSaved();
+    } catch (err) { setError(readApiUserError(err, "Не удалось сохранить акцию")); }
+    finally { setBusy(false); }
   }
-
-  return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-text-primary">Акции</h1>
-      </div>
-
-      <div className="flex gap-2">
-        {(["all", "active", "inactive"] as const).map((value) => (
-          <button
-            key={value}
-            type="button"
-            onClick={() => setTab(value)}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-              tab === value ? "bg-cyan/20 text-cyan" : "bg-bg-card text-text-secondary hover:text-text-primary"
-            }`}
-          >
-            {value === "all" ? "Все" : value === "active" ? "Активные" : "Неактивные"}
-          </button>
-        ))}
-      </div>
-
-      {loading ? (
-        <p className="text-text-secondary">Загрузка...</p>
-      ) : (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filtered.map((p) => (
-          <Link
-            key={p.id}
-            href={`/promos/${p.id}`}
-            className="block rounded-xl bg-bg-secondary overflow-hidden hover:bg-bg-card/40 transition-colors"
-          >
-            <div className="flex gap-4 p-4">
-              <div className="w-20 h-20 rounded-lg bg-bg-card shrink-0 flex items-center justify-center text-text-muted">
-                <PlaceholderIcon />
-              </div>
-              <div className="min-w-0 flex-1">
-                {p.status === "ACTIVE" && (
-                  <span className="inline-block px-2 py-0.5 rounded text-xs font-medium bg-cyan/20 text-cyan mb-1">Активно</span>
-                )}
-                <p className="font-semibold text-text-primary truncate">{p.title}</p>
-                <p className="text-sm text-text-secondary line-clamp-2 mt-0.5">{p.description}</p>
-                <p className="text-xs text-text-muted mt-2">Дата проведения: {formatDate(p.dateStart)} - {p.dateEnd ? formatDate(p.dateEnd) : "Нет даты"}</p>
-              </div>
-            </div>
-          </Link>
-        ))}
-      </div>
-      )}
-
-      <Link
-        href="/promos/new"
-        className="fixed bottom-8 right-8 flex items-center gap-2 px-5 py-3 rounded-xl bg-cyan text-bg-primary font-semibold text-sm shadow-lg hover:brightness-110 transition-opacity"
-      >
-        <PlusIcon />
-        Добавить
-      </Link>
-    </div>
-  );
-}
-
-function PlaceholderIcon() {
-  return (
-    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-      <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
-      <line x1="7" y1="7" x2="7.01" y2="7" />
-    </svg>
-  );
-}
-function PlusIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <line x1="12" y1="5" x2="12" y2="19" />
-      <line x1="5" y1="12" x2="19" y2="12" />
-    </svg>
-  );
+  return <CrmDrawer title={row ? editable ? "Изменить акцию" : row.title : "Новая акция"} onClose={onClose} footer={editable ? <>
+    <button type="button" className="crm-cash-outline" onClick={onClose}>Отмена</button>
+    <button type="submit" className="crm-cash-cta" form="promo-editor" disabled={busy || !form.title.trim()}>{row ? "Сохранить" : "Создать акцию"}</button>
+  </> : <button type="button" className="crm-cash-outline" onClick={onClose}>Готово</button>}>
+    <form id="promo-editor" onSubmit={save}>
+      <fieldset disabled={!editable} className="crm-drawer-stack">
+        {error && <p role="alert" className="text-danger">{error}</p>}
+        <section><h3 className="crm-field-heading">Тип акции</h3><CrmChips options={promoTypes} value={form.type} onChange={(type) => setForm({ ...form, type })} />
+          {threshold && <CrmField label="Мин. покупка минут"><input required type="number" min={1} value={form.minPurchase} onChange={(e) => setForm({ ...form, minPurchase: e.target.value })} /></CrmField>}
+        </section>
+        <section><h3 className="crm-field-heading">Что дать игроку</h3>
+          {threshold && <CrmChips options={[{ value: "Бонусные минуты", label: "Бонусные минуты" }, { value: "Скидка", label: "Скидка" }]} value={form.reward} onChange={(reward) => setForm({ ...form, reward })} />}
+          <CrmField label={discount ? "Скидка, %" : "Бонусные минуты"}><input required type="number" min={1} max={discount ? 100 : undefined} value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} /></CrmField>
+        </section>
+        <section><h3 className="crm-field-heading">Витрина в приложении</h3>
+          <CrmField label="Наименование" hint="Внутреннее название для CRM"><input value={form.title} required onChange={(e) => setForm({ ...form, title: e.target.value })} /></CrmField>
+          <CrmField label="Заголовок на витрине"><input value={form.headline} onChange={(e) => setForm({ ...form, headline: e.target.value })} /></CrmField>
+          <CrmField label="Описание / правила"><input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></CrmField>
+          <div className="crm-form-columns">
+            <CrmField label="Дата начала"><input type="date" required value={form.from} onChange={(e) => setForm({ ...form, from: e.target.value })} /></CrmField>
+            <CrmField label="Дата окончания" hint="Пусто — без срока"><input type="date" min={form.from} value={form.to} onChange={(e) => setForm({ ...form, to: e.target.value })} /></CrmField>
+          </div>
+        </section>
+        <section><h3 className="crm-field-heading">Статус</h3><CrmChips options={Object.entries(statusMap).filter(([value]) => value !== "EXPIRED" || form.status === "EXPIRED").map(([value, data]) => ({ value: value as Status, label: data.label }))} value={form.status} onChange={(status) => setForm({ ...form, status })} /></section>
+      </fieldset>
+    </form>
+  </CrmDrawer>;
 }

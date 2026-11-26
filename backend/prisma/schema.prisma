@@ -232,6 +232,7 @@ model Room {
   sessions      GameSession[]
   scores        Score[]
   agentCommands RoomAgentCommand[]
+  tournamentMatches TournamentMatch[]
   bookings      Booking[]
 
   @@index([lobbyJoinToken])
@@ -398,6 +399,8 @@ model Tournament {
   dateEnd     DateTime
   maxTeams    Int              @default(10)
   status      TournamentStatus @default(UPCOMING)
+  stage       String @default("group")
+  roomIds     String[] @default([])
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -405,6 +408,7 @@ model Tournament {
   venue   Venue              @relation(fields: [venueId], references: [id])
   teams   TournamentTeam[]
   results TournamentResult[]
+  matches TournamentMatch[]
 
   @@index([venueId])
   @@index([status])
@@ -416,14 +420,52 @@ model TournamentTeam {
   tournamentId     String
   name             String
   participantsCount Int   @default(0)
+  attempt          Int    @default(1)
+  disqualified     Boolean @default(false)
 
   createdAt DateTime @default(now())
 
   tournament Tournament         @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
   members    TournamentMember[]
   results    TournamentResult[]
+  matches    TournamentMatch[]
 
   @@map("tournament_teams")
+}
+
+enum TournamentMatchStatus {
+  PREPARING
+  PREPARED
+  PLAYING
+  COUNTED
+  ABORTED
+  CANCELLED
+}
+
+model TournamentMatch {
+  id               String @id @default(uuid())
+  tournamentId     String
+  teamId           String
+  roomId           String
+  attempt          Int
+  stage            String
+  setId            String
+  status           TournamentMatchStatus @default(PREPARING)
+  engineSessionId  String? @unique
+  score            Int?
+  reason           String?
+  roster           Json
+  createdAt        DateTime @default(now())
+  startedAt        DateTime?
+  finishedAt       DateTime?
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  team TournamentTeam @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  room Room @relation(fields: [roomId], references: [id])
+
+  @@index([tournamentId, createdAt])
+  @@index([teamId, attempt, roomId])
+  @@map("tournament_matches")
 }
 
 model TournamentMember {
@@ -464,6 +506,7 @@ model Promo {
   type        String
   reward      String?
   quantity    String?
+  minPurchaseMinutes Int?
   dateStart   DateTime
   dateEnd     DateTime?
   status      PromoStatus @default(ACTIVE)
@@ -734,6 +777,9 @@ model CatalogItem {
   trackStock        Boolean         @default(false)
   stockQty          Int             @default(0)
   lowStockAt        Int             @default(10)
+  barterReference   String?
+  barterLimit       Int?
+  barterExpiresAt   DateTime?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
 

@@ -40,13 +40,14 @@ export function validateCompensation(input: {
   minutes: number;
   userIds: string[];
   sessionPlayerIds: string[];
+  allowedReasons?: string[];
   reason: string;
   comment?: string;
   alreadyCompensated: boolean;
   isOwner: boolean;
 }): string | null {
   if (input.alreadyCompensated && !input.isOwner) return 'Повторная компенсация сеанса — только владелец';
-  if (!(input.reason in COMPENSATION_REASONS)) return 'Выберите причину из списка';
+  if (!(input.allowedReasons ?? Object.keys(COMPENSATION_REASONS)).includes(input.reason)) return 'Выберите причину из списка';
   if (input.reason === 'OTHER' && !input.comment?.trim()) return 'Для «Другое» напишите комментарий';
   if (!input.userIds.length) return 'Отметьте хотя бы одного игрока';
   const inSession = new Set(input.sessionPlayerIds);

@@ -37,6 +37,12 @@ export class TeamController {
     return this.team.correctTimes(id, body, actorId);
   }
 
+  @Patch('schedule/:id')
+  @Roles(Role.ADMIN)
+  update(@Param('id') id: string, @Body() body: { userId: string; startsAt: string; endsAt: string }, @CurrentUser('id') actorId: string) {
+    return this.team.updateShift(id, body, actorId);
+  }
+
   @Delete('schedule/:id')
   @Roles(Role.ADMIN)
   remove(@Param('id') id: string, @CurrentUser('id') actorId: string) {

@@ -1,5 +1,6 @@
 "use client";
 
+import { CrmSectionActions } from "@/components/crm/CrmSection";
 import { useState, useEffect, useMemo } from "react";
 import { settingsService } from "@/services/settings.service";
 import { readApiUserError } from "@/lib/api-error-message";
@@ -295,21 +296,7 @@ export default function SettingsRolesPage() {
             ))}
           </ul>
         </div>
-        {isOwnerAdmin ? (
-          <button
-            type="button"
-            onClick={() => setRoleLabelModal({ kind: "create" })}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan py-3 text-sm font-semibold text-black transition-opacity hover:opacity-90"
-          >
-            <PlusIcon className="h-4 w-4" />
-            Добавить роль
-          </button>
-        ) : null}
-        <p className="text-xs text-text-muted leading-relaxed px-0.5">
-          {isOwnerAdmin
-            ? "Базовые роли (4) всегда в списке. Кнопка выше создаёт дополнительную CRM-роль со своими правами (до 5 шт.). Название строки можно менять кнопкой «Изменить»."
-            : "Название строки и права настраиваются для выбранной роли (кнопка «Изменить» и переключатели справа)."}
-        </p>
+        {isOwnerAdmin && <CrmSectionActions><button type="button" className="crm-room-action" onClick={() => setRoleLabelModal({ kind: "create" })}><PlusIcon className="size-4" />Новая роль</button></CrmSectionActions>}
       </div>
 
       <div className="lg:col-span-2 flex flex-col gap-6 min-w-0">
@@ -419,6 +406,7 @@ export default function SettingsRolesPage() {
                       {PERMISSION_LABELS[key] ?? key}
                     </span>
                     <PermissionSwitch
+                      label={PERMISSION_LABELS[key] ?? key}
                       checked={!!toggles[key]}
                       onChange={() => toggle(key)}
                     />
@@ -443,6 +431,7 @@ export default function SettingsRolesPage() {
           setActionError(readApiUserError(err, "Не удалось обновить список ролей"));
         }
       }}
+      permissions={permissionKeys.map((key) => ({ key, label: PERMISSION_LABELS[key] ?? key }))}
       onCrmRoleProvisioned={(createdRole, list) => {
         setActionError(null);
         setRoles(list as RoleData[]);
@@ -454,31 +443,8 @@ export default function SettingsRolesPage() {
   );
 }
 
-function PermissionSwitch({
-  checked,
-  onChange,
-}: {
-  checked: boolean;
-  onChange: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={onChange}
-      className={`relative h-7 w-[3.25rem] shrink-0 rounded-full border border-[#9FB4C6] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan focus-visible:ring-offset-2 focus-visible:ring-offset-[#19232E] ${
-        checked ? "bg-[#9FB4C6]" : "bg-[#141C26]"
-      }`}
-    >
-      <span
-        className={`pointer-events-none absolute top-1 left-1 block h-5 w-5 rounded-full transition-transform duration-200 ease-out ${
-          checked ? "translate-x-6 bg-[#001417]" : "translate-x-0 bg-[#9FB4C6]"
-        }`}
-        aria-hidden
-      />
-    </button>
-  );
+function PermissionSwitch({ checked, onChange, label }: { checked: boolean; onChange: () => void; label: string }) {
+  return <button type="button" role="switch" aria-label={label} aria-checked={checked} onClick={onChange} className="crm-toggle" />;
 }
 
 function ArrowRightIcon({ className }: { className?: string }) {

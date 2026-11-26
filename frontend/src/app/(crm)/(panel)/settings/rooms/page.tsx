@@ -1,5 +1,6 @@
 "use client";
 
+import { CrmSectionActions } from "@/components/crm/CrmSection";
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { AddRoomModal } from "@/components/crm/AddRoomModal";
@@ -21,6 +22,10 @@ type GameModeRow = {
 type RoomRow = {
   id: string;
   name: string;
+  type?: string;
+  engineRoomId?: string | null;
+  useDevCommands?: boolean;
+  lastHeartbeatAt?: string;
   maxPlayers?: number;
   defaultLevelDuration?: number;
   modes?: GameModeRow[];
@@ -144,9 +149,6 @@ export default function RoomsPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-text-primary">Игровые комнаты</h1>
-      </div>
 
       {error ? <p className="text-sm text-danger">{error}</p> : null}
 
@@ -158,8 +160,8 @@ export default function RoomsPage() {
           </Link>
         </div>
       ) : (
-        <div className="rounded-xl border border-surface-border bg-[#19232E] overflow-x-auto">
-          <table className="w-full min-w-[720px] text-sm">
+        <div className="crm-table-wrap">
+          <table className="crm-data-table min-w-[720px]">
             <thead>
               <tr className="border-b border-surface-border text-left text-text-secondary">
                 <th className="py-3 px-4 font-medium w-[22%]">Название комнаты</th>
@@ -187,7 +189,7 @@ export default function RoomsPage() {
                       className="border-b border-surface-border/50 last:border-0 hover:bg-bg-card/50 transition-colors"
                     >
                       <td className="py-3 px-4 align-middle">
-                        <p className="font-medium text-text-primary">{room.name}</p>
+                        <button type="button" onClick={() => openEdit(room)} className="crm-table-link font-medium text-text-primary">{room.name}</button>
                         <p
                           className="mt-0.5 max-w-[14rem] truncate font-mono text-[11px] text-text-muted"
                           title={room.id}
@@ -290,21 +292,7 @@ export default function RoomsPage() {
         </div>
       )}
 
-      <button
-        type="button"
-        onClick={() => {
-          if (!selectedVenueId) {
-            setError("Нет доступных площадок для создания комнаты");
-            return;
-          }
-          openAdd();
-        }}
-        className="fixed bottom-8 right-8 flex items-center gap-2 px-5 py-3 rounded-xl bg-cyan text-bg-primary font-semibold text-sm shadow-lg hover:brightness-110 transition-opacity"
-      >
-        <PlusIcon />
-        Добавить
-      </button>
-
+      <CrmSectionActions><button type="button" className="crm-room-action" disabled={!selectedVenueId} onClick={openAdd}><PlusIcon />Новая комната</button></CrmSectionActions>
       {selectedVenueId ? (
         <AddRoomModal
           isOpen={formOpen}
@@ -317,8 +305,7 @@ export default function RoomsPage() {
           editRoom={
             editingRoom
               ? {
-                  id: editingRoom.id,
-                  name: editingRoom.name,
+                  ...editingRoom,
                   modes: editingRoom.modes ?? [],
                 }
               : null

@@ -184,10 +184,14 @@ export class SettingsService {
     });
   }
 
-  async createCrmRole(label: string) {
+  async createCrmRole(label: string, enabledPermissions: string[] = []) {
     const trimmed = label.trim();
     if (!trimmed) {
       throw new BadRequestException('Укажите название роли');
+    }
+
+    if (enabledPermissions.some((key) => !CRM_PERMISSION_KEYS.some((allowed) => allowed === key))) {
+      throw new BadRequestException('Неизвестное право доступа');
     }
 
     const used = await this.prisma.crmProvisionedRole.findMany({
@@ -214,9 +218,9 @@ export class SettingsService {
           create: {
             role: nextSlot,
             permissionKey,
-            enabled: false,
+            enabled: enabledPermissions.includes(permissionKey),
           },
-          update: {},
+          update: { enabled: enabledPermissions.includes(permissionKey) },
         }),
       ),
     ]);

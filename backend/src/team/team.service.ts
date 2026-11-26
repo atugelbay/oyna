@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { almatyParts } from '../domain/rules';
 import { Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { almatyDayBounds } from '../dashboard/today-rules';
@@ -138,6 +139,26 @@ export class TeamService {
     return { copied: rows.length };
   }
 
+  async updateShift(id: string, input: { userId: string; startsAt: string; endsAt: string }, actorId: string) {
+    if (typeof input.startsAt !== 'string' || typeof input.endsAt !== 'string') throw new BadRequestException('Укажите время смены');
+    const startsAt = parseAlmatyInput(input.startsAt);
+    const endsAt = parseAlmatyInput(input.endsAt);
+    if (!(endsAt.getTime() > startsAt.getTime())) throw new BadRequestException('Укажите корректное время смены');
+    return this.prisma.$transaction(async (tx) => {
+      const row = await tx.staffSchedule.findUnique({ where: { id } });
+      if (!row) throw new NotFoundException('Смена не найдена');
+      const staff = await tx.staffVenue.findUnique({ where: { userId_venueId: { userId: input.userId, venueId: row.venueId } } });
+      if (!staff) throw new BadRequestException('Сотрудник не назначен на эту точку');
+      if (row.arrivedAt && (row.userId !== input.userId || almatyDayKey(row.startsAt) !== almatyDayKey(startsAt))) {
+        throw new BadRequestException('Сотрудник уже отметился на этой смене');
+      }
+      const updated = await tx.staffSchedule.update({ where: { id }, data: { userId: input.userId, startsAt, endsAt } });
+      await tx.auditLog.create({ data: { actorId, action: 'schedule_update', entity: 'staff_schedule', entityId: id,
+        detail: `${row.startsAt.toISOString()}–${row.endsAt.toISOString()} → ${startsAt.toISOString()}–${endsAt.toISOString()}` } });
+      return updated;
+    });
+  }
+
   async removeShift(id: string, actorId: string) {
     const row = await this.prisma.staffSchedule.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Смена не найдена');
@@ -233,10 +254,10 @@ export class TeamService {
   private async employees(venueId: string) {
     const rows = await this.prisma.user.findMany({
       where: { role: { not: Role.USER }, isActive: true, staffVenues: { some: { venueId } } },
-      select: { id: true, name: true, nickname: true },
+      select: { id: true, name: true, nickname: true, role: true },
       orderBy: { name: 'asc' },
     });
-    return rows.map((r) => ({ id: r.id, name: r.name || r.nickname }));
+    return rows.map((r) => ({ id: r.id, name: r.name || r.nickname, role: r.role }));
   }
 
   private async names(ids: string[]) {
@@ -248,4 +269,9 @@ export class TeamService {
     });
     return new Map(rows.map((r) => [r.id, r.name || r.nickname]));
   }
+}
+
+function almatyDayKey(date: Date) {
+  const { year, month, day } = almatyParts(date);
+  return year * 10000 + month * 100 + day;
 }

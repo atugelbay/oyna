@@ -1,5 +1,6 @@
 "use client";
 
+import { CrmSectionActions } from "@/components/crm/CrmSection";
 import { useEffect, useState } from "react";
 import { VenueFormModal, type VenueFormValues } from "@/components/crm/VenueFormModal";
 import { useConfirmDelete } from "@/components/ui/ConfirmDeleteModal";
@@ -108,8 +109,8 @@ export default function SettingsVenuesPage() {
         </p>
       ) : null}
 
-      <div className="bg-bg-secondary rounded-xl overflow-hidden">
-        <table className="w-full text-sm">
+      <div className="crm-table-wrap">
+        <table className="crm-data-table">
           <thead>
             <tr className="border-b border-surface-border text-left text-text-secondary">
               <th className="py-3 px-4 font-medium">Название</th>
@@ -137,7 +138,7 @@ export default function SettingsVenuesPage() {
                   <td className="py-3 px-4 text-text-primary">{v.city}</td>
                   <td className="py-3 px-4 text-text-primary">{v.address}</td>
                   <td className="py-3 px-4 text-text-primary tabular-nums">{v._count?.rooms ?? "—"}</td>
-                  <td className="py-3 px-4 text-text-primary">{statusLabel(v.status)}</td>
+                  <td><span className="crm-status" data-color={v.status === "OPEN" ? "success" : "muted"}>{statusLabel(v.status)}</span></td>
                   <td className="py-3 px-4 text-right">
                     <div className="flex justify-end gap-2 whitespace-nowrap">
                       <button
@@ -176,21 +177,7 @@ export default function SettingsVenuesPage() {
         </table>
       </div>
 
-      {isAdmin ? (
-        <button
-          type="button"
-          onClick={() => {
-            setEditing(null);
-            setFormOpen(true);
-          }}
-          className="fixed bottom-8 right-8 flex items-center gap-2 rounded-xl bg-cyan px-5 py-3 text-sm font-semibold text-bg-primary shadow-lg transition-opacity hover:brightness-110"
-        >
-          + Добавить площадку
-        </button>
-      ) : (
-        <p className="text-sm text-text-muted">Создавать и удалять площадки может только администратор.</p>
-      )}
-
+      {isAdmin && <CrmSectionActions><button type="button" className="crm-room-action" onClick={() => { setEditing(null); setFormOpen(true); }}>+ Новая площадка</button></CrmSectionActions>}
       <VenueFormModal
         isOpen={formOpen}
         editVenue={editing}

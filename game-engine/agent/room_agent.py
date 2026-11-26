@@ -448,6 +448,7 @@ def poll_commands() -> None:
             continue
 
         ack_ids: list[str] = []
+        failures: dict[str, str] = {}
         for command in commands or []:
             payload = command.get("payload") or {}
             try:
@@ -463,6 +464,8 @@ def poll_commands() -> None:
                 print("Room command HTTP error:", exc.code, body)
                 if exc.code in (400, 404, 409, 422):
                     ack_ids.append(command["id"])
+                    if str(command.get("type", "")).startswith("room_api.tournament_"):
+                        failures[command["id"]] = f"Room API {exc.code}: {body}"
             except Exception as exc:
                 print("Room command error:", exc)
 
@@ -472,7 +475,7 @@ def poll_commands() -> None:
                     "POST",
                     f"/station/rooms/{room_id}/commands/ack",
                     station_key,
-                    {"commandIds": ack_ids},
+                    {"commandIds": ack_ids, **({"failures": failures} if failures else {})},
                 )
             except Exception as exc:
                 print("CRM ack error:", exc)

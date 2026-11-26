@@ -1,26 +1,19 @@
 "use client";
 
 import { usePathname } from "next/navigation";
+import { CrmSection } from "@/components/crm/CrmSection";
 import { useAuth } from "@/lib/auth-context";
-import { SectionSwitch } from "@/components/crm/SectionSwitch";
-
-const ITEMS = [
-  { href: "/team", label: "Смена сегодня" },
-  { href: "/schedule", label: "График" },
-  { href: "/operators", label: "Операторы" },
+const tabs = [
+  { href: "/schedule", label: "Смены" },
+  { href: "/operators", label: "Статистика" },
 ];
 
-export default function StaffLayout({ children }: { children: React.ReactNode }) {
+export default function Layout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { user } = useAuth();
-  const isOwner = user?.role === "ADMIN";
-  if (!isOwner && pathname === "/operators") {
-    return <p className="text-text-secondary">Раздел доступен владельцу.</p>;
-  }
-  return (
-    <div className="space-y-6">
-      <SectionSwitch label="Команда" items={isOwner ? ITEMS : ITEMS.filter(({ href }) => href !== "/operators")} />
-      {children}
-    </div>
-  );
+  const owner = user?.role === "ADMIN";
+  if (!owner && pathname === "/operators") return <p className="text-text-secondary">Статистика доступна владельцу.</p>;
+
+
+  return <CrmSection title="Команда" tabs={owner ? tabs : tabs.slice(0, 1)}>{children}</CrmSection>;
 }

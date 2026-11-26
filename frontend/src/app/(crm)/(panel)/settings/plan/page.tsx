@@ -1,15 +1,20 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { CrmField, CrmMetric } from "@/components/crm/CrmSection";
+import { almatyToday } from "@/lib/almaty";
+import { formatTenge } from "@/lib/money";
 import api from "@/lib/api";
 import { useCrmVenue } from "@/lib/venue-context";
 import { readApiUserError } from "@/lib/api-error-message";
 
 export default function SettingsPlanPage() {
   const { selectedVenueId } = useCrmVenue();
-  const now = new Date();
-  const [year, setYear] = useState(now.getFullYear());
-  const [month, setMonth] = useState(now.getMonth() + 1);
+  const today = almatyToday();
+  const [pickedMonth, setPickedMonth] = useState(today.slice(0, 7));
+  const [year, month] = pickedMonth.split("-").map(Number);
+  const [progress, setProgress] = useState<{ plan: number; fact: number; forecast: number; percent: number } | null>(null);
+  const [revision, setRevision] = useState(0);
   const [planTenge, setPlanTenge] = useState("0");
   const [overplanTenge, setOverplanTenge] = useState("0");
   const [rateBelow, setRateBelow] = useState("5");
@@ -25,6 +30,11 @@ export default function SettingsPlanPage() {
     if (!selectedVenueId) return;
     let cancelled = false;
     setLoading(true);
+    setProgress(null);
+    setPlanTenge("0"); setOverplanTenge("0"); setRateBelow("5"); setRateAt("7"); setRateOver("10"); setBookingRate("10");
+    api.get("/finance/plan-progress", { params: { venueId: selectedVenueId, month: pickedMonth } })
+      .then(({ data }) => { if (!cancelled) setProgress(data); }).catch(() => {});
+
     setError(null);
     api
       .get("/finance/plan", { params: { venueId: selectedVenueId, year, month } })
@@ -46,7 +56,7 @@ export default function SettingsPlanPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedVenueId, year, month]);
+  }, [selectedVenueId, year, month, pickedMonth, revision]);
 
   async function save() {
     if (!selectedVenueId) {
@@ -66,9 +76,10 @@ export default function SettingsPlanPage() {
         rateBelow: Number(rateBelow) || 0,
         rateAt: Number(rateAt) || 0,
         rateOver: Number(rateOver) || 0,
-        bookingRate: Number(bookingRate) || 10,
+        bookingRate: Number(bookingRate),
       });
       setOk("План сохранён");
+      setRevision((value) => value + 1);
     } catch (err) {
       setError(readApiUserError(err, "Не удалось сохранить план"));
     } finally {
@@ -76,67 +87,29 @@ export default function SettingsPlanPage() {
     }
   }
 
-  return (
-    <div className="max-w-xl space-y-4">
-      <p className="text-sm text-text-secondary">
-        План выручки, сверхплан и проценты сотрудников. % с броней по умолчанию 10%.
-      </p>
-      {loading ? <p className="text-text-muted">Загрузка…</p> : null}
-      {error ? <p className="text-sm text-danger">{error}</p> : null}
-      {ok ? <p className="text-sm text-success">{ok}</p> : null}
-
-      <div className="grid grid-cols-2 gap-3">
-        <label className="text-sm text-text-secondary">
-          Год
-          <input
-            type="number"
-            value={year}
-            onChange={(e) => setYear(Number(e.target.value) || year)}
-            className="mt-1 h-12 w-full rounded-lg border border-surface-border bg-bg-card px-3 text-text-primary"
-          />
-        </label>
-        <label className="text-sm text-text-secondary">
-          Месяц
-          <input
-            type="number"
-            min={1}
-            max={12}
-            value={month}
-            onChange={(e) => setMonth(Math.min(12, Math.max(1, Number(e.target.value) || 1)))}
-            className="mt-1 h-12 w-full rounded-lg border border-surface-border bg-bg-card px-3 text-text-primary"
-          />
-        </label>
+  return <div className="crm-section-halves">
+    <form className="crm-section-panel space-y-4" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <header><h2>План месяца</h2></header>
+      <CrmField label="Месяц"><input type="month" required value={pickedMonth} onChange={(e) => { setOk(""); setPickedMonth(e.target.value || today.slice(0, 7)); }} /></CrmField>
+      <div className="crm-form-columns">
+        {([["План, ₸", planTenge, setPlanTenge], ["Сверхплан, ₸", overplanTenge, setOverplanTenge]] as const).map(([label, value, setter]) => <CrmField key={label} label={label}><input required type="number" min={0} value={value} onChange={(e) => setter(e.target.value)} /></CrmField>)}
       </div>
-
-      {(
-        [
-          ["План, ₸", planTenge, setPlanTenge],
-          ["Сверхплан, ₸", overplanTenge, setOverplanTenge],
-          ["% ниже плана", rateBelow, setRateBelow],
-          ["% на плане", rateAt, setRateAt],
-          ["% сверх плана", rateOver, setRateOver],
-          ["% с броней", bookingRate, setBookingRate],
-        ] as const
-      ).map(([label, value, setter]) => (
-        <label key={label} className="block text-sm text-text-secondary">
-          {label}
-          <input
-            inputMode="numeric"
-            value={value}
-            onChange={(e) => setter(e.target.value)}
-            className="mt-1 h-12 w-full rounded-lg border border-surface-border bg-bg-card px-3 text-text-primary"
-          />
-        </label>
-      ))}
-
-      <button
-        type="button"
-        disabled={saving || !selectedVenueId}
-        onClick={() => void save()}
-        className="h-12 rounded-xl bg-cyan px-5 font-semibold text-bg-primary disabled:opacity-50"
-      >
-        {saving ? "Сохранение…" : "Сохранить план"}
-      </button>
-    </div>
-  );
+      <h3 className="crm-section-panel-title">Проценты сотрудников</h3>
+      <div className="crm-form-columns">
+        {([["Ниже плана, %", rateBelow, setRateBelow], ["На плане, %", rateAt, setRateAt], ["Сверх плана, %", rateOver, setRateOver], ["С броней, %", bookingRate, setBookingRate]] as const).map(([label, value, setter]) => <CrmField key={label} label={label}><input required type="number" min={0} max={100} step="0.1" value={value} onChange={(e) => setter(e.target.value)} /></CrmField>)}
+      </div>
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {ok && <p role="status" className="text-success">{ok}</p>}
+      <button type="submit" className="crm-room-action" disabled={saving || loading || !selectedVenueId}>{saving ? "Сохраняем…" : "Сохранить план"}</button>
+    </form>
+    <section className="crm-section-panel space-y-4"><header><h2>Выполнение плана</h2></header>
+      {progress ? <>
+        <div className="grid grid-cols-2 gap-3">
+          <CrmMetric label="План" value={formatTenge(progress.plan)} /><CrmMetric label="Факт" value={formatTenge(progress.fact)} />
+          <CrmMetric label="Прогноз по темпу" value={formatTenge(progress.forecast)} /><CrmMetric label="Выполнение" value={`${progress.percent}%`} />
+        </div>
+        <progress className="crm-player-progress" aria-label="Выполнение плана" max={100} value={Math.min(progress.percent, 100)} />
+      </> : <p className="text-text-secondary">Нет данных за выбранный месяц</p>}
+    </section>
+  </div>;
 }

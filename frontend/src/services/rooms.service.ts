@@ -17,6 +17,8 @@ export const roomsService = {
     type: string;
     maxPlayers?: number;
     defaultLevelDuration?: number;
+    useDevCommands?: boolean;
+    setupSessions?: { name: string; minutes: number }[];
   }) {
     const { data } = await api.post("/rooms", payload);
     return data;
@@ -29,6 +31,8 @@ export const roomsService = {
       type?: string;
       maxPlayers?: number;
       defaultLevelDuration?: number;
+      useDevCommands?: boolean;
+      setupSessions?: { name: string; minutes: number }[];
     },
   ) {
     const { data } = await api.patch(`/rooms/${id}`, payload);
@@ -38,6 +42,11 @@ export const roomsService = {
   async remove(id: string) {
     const { data } = await api.delete(`/rooms/${id}`);
     return data;
+  },
+
+  async refreshLobbyQr(id: string) {
+    const { data } = await api.post<{ url: string }>(`/rooms/${id}/lobby-qr/refresh`);
+    return data.url;
   },
 
   async setStationApiKey(id: string, apiKey: string) {

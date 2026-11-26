@@ -5,7 +5,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards';
 import { CurrentUser, Roles } from '../common/decorators';
 import { FinanceService } from './finance.service';
-import { EXPENSE_CATEGORIES, type Period } from './finance-rules';
+import { type Period } from './finance-rules';
 
 const PERIODS: Period[] = ['day', 'week', 'month', 'custom'];
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -59,8 +59,8 @@ export class FinanceController {
   }
 
   @Get('finance/pnl-articles')
-  pnl(@Query('venueId') venueId?: string, @Query('month') m?: string) {
-    return this.finance.pnlByArticles(venue(venueId), month(m));
+  pnl(@Query('venueId') venueId?: string, @Query('month') m?: string, @Query('period') p?: string, @Query('from') from?: string, @Query('to') to?: string) {
+    return this.finance.pnlByArticles(venue(venueId), month(m), p ? period(p, from, to) : undefined);
   }
 
   @Get('finance/benchmarks')
@@ -75,7 +75,7 @@ export class FinanceController {
 
   @Get('finance/expense-categories')
   categories() {
-    return EXPENSE_CATEGORIES;
+    return this.finance.expenseCategories();
   }
 
   @Patch('expenses/:id')
